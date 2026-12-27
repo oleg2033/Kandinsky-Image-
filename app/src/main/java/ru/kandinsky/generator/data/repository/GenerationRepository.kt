@@ -335,9 +335,10 @@ class GenerationRepository(
         var lastFailure: ApiFailure? = null
         var lastDiagnostic: String? = null
         val excludeIds = referenceIds.toSet()
+        val models = gigaChatModelCandidates(accessToken)
 
         // 1. v2 chat/completions: принудительный вызов встроенной функции image_generate.
-        for (model in GIGACHAT_MODELS) {
+        for (model in models) {
             val attempt = try {
                 gigaChatApi.chatCompletionsV2(
                     "Bearer $accessToken",
@@ -367,10 +368,12 @@ class GenerationRepository(
             }
             lastDiagnostic = "v2: ${parsed.diagnostic()}"
         }
+        val v2Diagnostic = lastDiagnostic
 
         // 2. Запасной вариант v1 chat/completions с function_call=auto.
         if (imageId == null) {
-            for (model in GIGACHAT_MODELS) {
+            lastDiagnostic = null
+            for (model in models) {
                 val attempt = try {
                     gigaChatApi.chatCompletions(
                         "Bearer $accessToken",
@@ -408,10 +411,16 @@ class GenerationRepository(
             if (failure != null && (failure.code == 401 || failure.code == 403)) {
                 return mapFailure(failure, ApiProvider.GIGACHAT)
             }
-            val suffix = lastDiagnostic?.takeIf { it.isNotBlank() }?.let { " $it" }
-                ?: failure?.let { " Ошибка сервера (${it.code})" + if (it.message.isNotBlank()) ": ${it.message.take(200)}" else "" }
-                ?: ""
-            return GenerationOutcome.Error("GigaChat не вернул изображение.$suffix")
+            val v1Diagnostic = lastDiagnostic
+            val diagnostics = listOfNotNull(v2Diagnostic, v1Diagnostic)
+                .filter { it.isNotBlank() }
+                .joinToString("; ")
+            val suffix = diagnostics.ifBlank {
+                failure?.let { "Ошибка сервера (${it.code})" + if (it.message.isNotBlank()) ": ${it.message.take(200)}" else "" }
+                    ?: ""
+            }
+            val full = if (suffix.isBlank()) "GigaChat не вернул изображение." else "GigaChat не вернул изображение. $suffix"
+            return GenerationOutcome.Error(full)
         }
 
         onStage(TaskStage.FINISHING)
@@ -462,6 +471,32 @@ class GenerationRepository(
             runCatching { dao.markFailed(foundImageId, reason = e.message, completedAt = System.currentTimeMillis()) }
             GenerationOutcome.Error(e.message ?: "Не удалось сохранить результат")
         }
+    }
+
+    /** Берёт список моделей из GET /v1/models и ставит модели для картинок первыми. */
+    private suspend fun gigaChatModelCandidates(token: String): List<String> {
+        val available = ArrayList<String>()
+        val response = runCatching { gigaChatApi.models("Bearer $token") }.getOrNull()
+        if (response != null && response.isSuccessful) {
+            val data = response.body()?.get("data")
+            if (data != null && data.isJsonArray) {
+                data.asJsonArray.forEach { el ->
+                    if (!el.isJsonObject) return@forEach
+                    val raw = el.asJsonObject.primitiveText("id") ?: return@forEach
+                    val base = raw.substringBefore(":").trim()
+                    if (base.isBlank()) return@forEach
+                    val lower = base.lowercase(Locale.ROOT)
+                    val notChat = listOf("embed", "image", "audio", "3d", "speech", "tts", "stt")
+                        .any { lower.contains(it) }
+                    if (!notChat && base !in available) available += base
+                }
+            }
+        }
+        val ordered = ArrayList<String>()
+        GIGACHAT_MODELS.forEach { if (it in available) ordered += it }
+        available.forEach { if (it !in ordered) ordered += it }
+        GIGACHAT_MODELS.forEach { if (it !in ordered) ordered += it }
+        return ordered
     }
 
     private data class ParsedAnswer(val imageId: String?, val text: String, val finishReason: String?) {
@@ -790,7 +825,7 @@ class GenerationRepository(
         private const val GENERATIONS_DIR = "generations"
 
         // Сначала модели с анализом изображений (для референсов), затем запасные.
-        private val GIGACHAT_MODELS = listOf("GigaChat-2-Max", "GigaChat-2-Pro", "GigaChat-2", "GigaChat")
+        private val GIGACHAT_MODELS = listOf("GigaChat-3-Ultra", "GigaChat-2-Max", "GigaChat-2-Pro", "GigaChat-2", "GigaChat")
         private const val MAX_GIGACHAT_REFS = 3
         private const val GIGACHAT_SYSTEM_PROMPT =
             "Ты — художник-иллюстратор. Когда пользователь описывает изображение, нарисуй его " +
