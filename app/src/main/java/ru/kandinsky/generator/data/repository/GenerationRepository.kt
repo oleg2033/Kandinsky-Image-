@@ -333,9 +333,10 @@ class GenerationRepository(
 
         var imageId: String? = null
         var lastFailure: ApiFailure? = null
-        var lastDiagnostic: String? = null
         val excludeIds = referenceIds.toSet()
         val models = gigaChatModelCandidates(accessToken)
+        val v2Attempts = ChatAttempts()
+        val v1Attempts = ChatAttempts()
 
         // 1. v2 chat/completions: принудительный вызов встроенной функции image_generate.
         for (model in models) {
@@ -355,7 +356,7 @@ class GenerationRepository(
                 if (attempt.code() == 401 || attempt.code() == 403) {
                     return mapFailure(lastFailure, ApiProvider.GIGACHAT)
                 }
-                lastDiagnostic = "v2: ошибка ${attempt.code()}" + if (detail.isNotBlank()) ": ${detail.take(200)}" else ""
+                v2Attempts.addFailure(model, attempt.code(), detail)
                 val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
                 if (modelIssue) continue
                 break
@@ -366,13 +367,11 @@ class GenerationRepository(
                 lastFailure = null
                 break
             }
-            lastDiagnostic = "v2: ${parsed.diagnostic()}"
+            v2Attempts.addAnswer(model, parsed)
         }
-        val v2Diagnostic = lastDiagnostic
 
         // 2. Запасной вариант v1 chat/completions с function_call=auto.
         if (imageId == null) {
-            lastDiagnostic = null
             for (model in models) {
                 val attempt = try {
                     gigaChatApi.chatCompletions(
@@ -390,7 +389,7 @@ class GenerationRepository(
                     if (attempt.code() == 401 || attempt.code() == 403) {
                         return mapFailure(lastFailure, ApiProvider.GIGACHAT)
                     }
-                    lastDiagnostic = "v1: ошибка ${attempt.code()}" + if (detail.isNotBlank()) ": ${detail.take(200)}" else ""
+                    v1Attempts.addFailure(model, attempt.code(), detail)
                     val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
                     if (modelIssue) continue
                     break
@@ -401,7 +400,7 @@ class GenerationRepository(
                     lastFailure = null
                     break
                 }
-                lastDiagnostic = "v1: ${parsed.diagnostic()}"
+                v1Attempts.addAnswer(model, parsed)
             }
         }
 
@@ -411,16 +410,15 @@ class GenerationRepository(
             if (failure != null && (failure.code == 401 || failure.code == 403)) {
                 return mapFailure(failure, ApiProvider.GIGACHAT)
             }
-            val v1Diagnostic = lastDiagnostic
-            val diagnostics = listOfNotNull(v2Diagnostic, v1Diagnostic)
-                .filter { it.isNotBlank() }
-                .joinToString("; ")
-            val suffix = diagnostics.ifBlank {
-                failure?.let { "Ошибка сервера (${it.code})" + if (it.message.isNotBlank()) ": ${it.message.take(200)}" else "" }
-                    ?: ""
+            val parts = ArrayList<String>()
+            v2Attempts.summary()?.let { parts += "v2: $it" }
+            v1Attempts.summary()?.let { parts += "v1: $it" }
+            if (parts.isEmpty()) {
+                parts += failure?.let {
+                    "Ошибка сервера (${it.code})" + if (it.message.isNotBlank()) ": ${it.message.take(200)}" else ""
+                } ?: "Ошибка сервера"
             }
-            val full = if (suffix.isBlank()) "GigaChat не вернул изображение." else "GigaChat не вернул изображение. $suffix"
-            return GenerationOutcome.Error(full)
+            return GenerationOutcome.Error("GigaChat не вернул изображение. " + parts.joinToString("; ").take(1200))
         }
 
         onStage(TaskStage.FINISHING)
@@ -473,38 +471,93 @@ class GenerationRepository(
         }
     }
 
-    /** Берёт список моделей из GET /v1/models и ставит модели для картинок первыми. */
+    /**
+     * Берёт id моделей из GET /v1/models. Если список получен, пробуем только модели
+     * из него: сначала известные модели для картинок, потом остальные.
+     * Для каждой модели пробуем имя без версии, затем точный id с версией (если он есть).
+     * Если список не получен, берём статический запасной список.
+     */
     private suspend fun gigaChatModelCandidates(token: String): List<String> {
-        val available = ArrayList<String>()
+        val rawByBase = LinkedHashMap<String, MutableList<String>>()
         val response = runCatching { gigaChatApi.models("Bearer $token") }.getOrNull()
         if (response != null && response.isSuccessful) {
             val data = response.body()?.get("data")
             if (data != null && data.isJsonArray) {
                 data.asJsonArray.forEach { el ->
                     if (!el.isJsonObject) return@forEach
-                    val raw = el.asJsonObject.primitiveText("id") ?: return@forEach
+                    val raw = el.asJsonObject.primitiveText("id")?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
                     val base = raw.substringBefore(":").trim()
                     if (base.isBlank()) return@forEach
                     val lower = base.lowercase(Locale.ROOT)
                     val notChat = listOf("embed", "image", "audio", "3d", "speech", "tts", "stt")
                         .any { lower.contains(it) }
-                    if (!notChat && base !in available) available += base
+                    if (!notChat) rawByBase.getOrPut(base) { ArrayList() }.add(raw)
                 }
             }
         }
-        val ordered = ArrayList<String>()
-        GIGACHAT_MODELS.forEach { if (it in available) ordered += it }
-        available.forEach { if (it !in ordered) ordered += it }
-        GIGACHAT_MODELS.forEach { if (it !in ordered) ordered += it }
-        return ordered
+        if (rawByBase.isEmpty()) return GIGACHAT_MODELS
+
+        val orderedBases = ArrayList<String>()
+        GIGACHAT_MODELS.forEach { if (it in rawByBase && it !in orderedBases) orderedBases += it }
+        rawByBase.keys.forEach { if (it !in orderedBases) orderedBases += it }
+
+        val candidates = ArrayList<String>()
+        orderedBases.forEach { base ->
+            if (base !in candidates) candidates += base
+            rawByBase[base].orEmpty().forEach { raw ->
+                if (raw != base && raw !in candidates) candidates += raw
+            }
+        }
+        return candidates
     }
 
-    private data class ParsedAnswer(val imageId: String?, val text: String, val finishReason: String?) {
+    private data class ParsedAnswer(
+        val imageId: String?,
+        val text: String,
+        val finishReason: String?,
+        val toolInfo: String? = null
+    ) {
         fun diagnostic(): String {
             val parts = ArrayList<String>()
             if (!finishReason.isNullOrBlank()) parts += "finish_reason=$finishReason"
-            if (text.isNotBlank()) parts += "ответ модели: ${text.take(200)}" else parts += "текст ответа пустой"
+            if (!toolInfo.isNullOrBlank()) parts += "инструмент: $toolInfo"
+            if (text.isNotBlank()) parts += "ответ модели: ${text.take(140)}" else parts += "текст ответа пустой"
             return parts.joinToString("; ")
+        }
+    }
+
+    /** Собирает итог попыток по моделям для одного пути (v2 или v1). */
+    private class ChatAttempts {
+        private val notes = ArrayList<String>()
+        private val notFound = ArrayList<String>()
+        private var otherErrors = 0
+        private var shownOtherErrors = 0
+
+        fun addFailure(model: String, code: Int, detail: String) {
+            if (code == 404 && detail.contains("model", ignoreCase = true)) {
+                if (model !in notFound) notFound += model
+            } else {
+                otherErrors++
+                if (notes.size < MAX_NOTES_PER_PATH) {
+                    shownOtherErrors++
+                    notes += "$model: ${code} " + detail.take(100).trim()
+                }
+            }
+        }
+
+        fun addAnswer(model: String, parsed: ParsedAnswer) {
+            if (notes.size < MAX_NOTES_PER_PATH) notes += "$model: ${parsed.diagnostic()}"
+        }
+
+        fun summary(): String? {
+            val parts = ArrayList<String>(notes)
+            if (notFound.isNotEmpty()) parts += "не найдены (404): " + notFound.joinToString(", ")
+            if (otherErrors > shownOtherErrors) parts += "ещё ошибок: ${otherErrors - shownOtherErrors}"
+            return parts.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        }
+
+        companion object {
+            private const val MAX_NOTES_PER_PATH = 4
         }
     }
 
@@ -518,6 +571,7 @@ class GenerationRepository(
         val texts = ArrayList<String>()
         val candidates = ArrayList<String>()
         var finishReason: String? = root.primitiveText("finish_reason")
+        var toolInfo: String? = null
 
         fun handleMessage(msg: JsonObject) {
             msg.primitiveText("finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
@@ -537,6 +591,16 @@ class GenerationRepository(
                     if (!el.isJsonObject) return@forEach
                     val part = el.asJsonObject
                     part.primitiveText("text")?.takeIf { it.isNotBlank() }?.let { texts += it }
+                    part.get("tool_execution")?.takeIf { it.isJsonObject }?.asJsonObject?.let { tool ->
+                        val name = tool.primitiveText("name")
+                        val status = tool.primitiveText("status")
+                        val censored = tool.get("censored")?.takeIf { it.isJsonPrimitive }?.asString
+                        toolInfo = listOfNotNull(
+                            name?.takeIf { it.isNotBlank() },
+                            status?.takeIf { it.isNotBlank() },
+                            censored?.takeIf { it == "true" }?.let { "censored=$it" }
+                        ).joinToString(" · ").takeIf { it.isNotBlank() }
+                    }
                     val files = part.get("files") ?: return@forEach
                     if (!files.isJsonArray) return@forEach
                     files.asJsonArray.forEach { f ->
@@ -567,7 +631,7 @@ class GenerationRepository(
             choice.get("message")?.takeIf { it.isJsonObject }?.asJsonObject?.let { handleMessage(it) }
         }
         val text = texts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
-        return ParsedAnswer(candidates.firstOrNull(), text, finishReason)
+        return ParsedAnswer(candidates.firstOrNull(), text, finishReason, toolInfo)
     }
 
     private suspend fun createTask(request: GenerationRequest): String {
