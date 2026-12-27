@@ -1,6 +1,11 @@
 package ru.kandinsky.generator.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +73,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.revenuecat.placeholder.PlaceholderDefaults
 import com.revenuecat.placeholder.placeholder
+import androidx.core.content.ContextCompat
 import ru.kandinsky.generator.R
+import ru.kandinsky.generator.util.saveImages
 import ru.kandinsky.generator.domain.Beautificator
 import ru.kandinsky.generator.domain.Mode
 import ru.kandinsky.generator.domain.ResolutionOption
@@ -640,6 +648,43 @@ fun CreditsFooter(state: MainViewModel.UiState, modifier: Modifier = Modifier) {
 }
 
 /**
+ * Кнопка «Сохранить» — сохраняет изображения в Галерею (альбом «Kandinsky 6»).
+ * На Android 8–9 сначала запрашивает разрешение на запись в память.
+ */
+@Composable
+fun SaveImagesButton(paths: List<String>, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val saved = saveImages(context, paths)
+            Toast.makeText(context, if (saved > 0) "Сохранено в Галерею: $saved" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Нужно разрешение на запись в память", Toast.LENGTH_SHORT).show()
+        }
+    }
+    OutlinedButton(
+        onClick = {
+            val needPermission = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            if (needPermission) {
+                permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+                val saved = saveImages(context, paths)
+                Toast.makeText(context, if (saved > 0) "Сохранено в Галерею: $saved" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+            }
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Icon(painter = painterResource(R.drawable.ic_save), contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Сохранить изображение")
+    }
+}
+
+/**
  * Блок «прогресс / ошибка / результат / поделиться» для вкладки генерации.
  */
 @Composable
@@ -670,6 +715,7 @@ fun GenerationResultSection(
         } else if (paths.isNotEmpty()) {
             SectionTitle("Результат")
             ResultPanel(paths = paths, isLoading = false)
+            SaveImagesButton(paths = paths, modifier = Modifier.fillMaxWidth())
             OutlinedButton(
                 onClick = { onShare(paths) },
                 shape = RoundedCornerShape(12.dp),

@@ -36,6 +36,7 @@ import ru.kandinsky.generator.data.local.imagePathList
 import ru.kandinsky.generator.domain.Mode
 import ru.kandinsky.generator.ui.MainViewModel
 import ru.kandinsky.generator.ui.components.InfoNote
+import ru.kandinsky.generator.ui.components.SaveImagesButton
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -167,7 +168,11 @@ private fun HistoryCard(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SaveImagesButton(paths = paths)
                     OutlinedButton(
                         onClick = { onShare(paths) },
                         shape = RoundedCornerShape(12.dp)
