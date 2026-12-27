@@ -1,2 +1,72 @@
-# Kandinsky-Image-
-Sberbank's AI, image generator
+# Kandinsky 6 Generator (Android)
+
+Нативное Android-приложение для прямого вызова официального API Kandinsky 6
+(`https://kandinskyapi.sberdevices.ru/v1`) без GigaChat. Работает только с изображениями.
+
+## Возможности
+
+- Ручной ввод Bearer-токена. Токен хранится в `EncryptedSharedPreferences` и не пишется в логи.
+- Встроенная пошаговая инструкция по получению токена и проверка через `GET /health`.
+- 4 вкладки генерации: **Простой**, **Расширенный**, **Редактирование**, **Upscale** + **Настройки**.
+- Асинхронная модель задач: `POST /tasks/<model>` → опрос `GET /tasks/{task_id}` каждые 2.5 с (таймаут 120 с) → `GET /tasks/{task_id}/result`.
+- Результат сразу сохраняется в `filesDir/generations/{task_id}/`.
+- Скелетон-загрузка на `com.revenuecat.purchases:placeholder` (`Modifier.placeholder(enabled, highlight = PlaceholderDefaults.shimmer)`).
+- Этапы: Отправка → В очереди → Генерация → Завершение → Загрузка.
+- Остаток токенов внизу экрана; обновляется после каждой генерации. При 403 элемент скрывается и показывается сообщение.
+- Локальная история (Room): просмотр, шаринг, удаление.
+
+## Режимы
+
+| Вкладка | Эндпоинт | Параметры |
+|---|---|---|
+| Простой | `k6-image-t2i` | `query`, `resolution = 1024x1024` (фиксировано) |
+| Расширенный | `k6-image-t2i` | `query`, `resolution` (1024x1024, 768x768, 768x1280, 1280x768, auto), `beautificator`, `censor` |
+| Редактирование | `k6-i2i` | `query`, `image` (массив 1–3 Base64), `beautificator`, `censor`, опционально `resolution` |
+| Upscale | `k6_superres` | `image` (1 Base64), `upscale` (2/4), `creativity` (0–8), `censor` |
+
+`negative prompt` и `weight` официальным API не поддерживаются — полей в интерфейсе нет.
+
+## Скачать APK
+
+Готовый отладочный APK лежит в репозитории: [`dist/kandinsky6-generator-debug.apk`](dist/kandinsky6-generator-debug.apk).
+
+## Сборка
+
+Требования: JDK 17, Android SDK (compileSdk 36, build-tools 36.0.0).
+
+```bash
+./gradlew assembleDebug
+```
+
+Или откройте проект в Android Studio и запустите конфигурацию `app`.
+APK: `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Структура
+
+```
+app/src/main/java/ru/kandinsky/generator/
+  KandinskyApp.kt                 — Application, DI вручную
+  data/local/                     — Room: GenerationEntity, GenerationDao, AppDatabase
+  data/prefs/TokenStore.kt        — EncryptedSharedPreferences
+  data/remote/                    — Retrofit API, DTO, OkHttp-клиент
+  data/repository/                — задачи, опрос, сохранение, остаток токенов
+  domain/Models.kt                — режимы, этапы, разрешения, результаты
+  util/                           — ImageEncoder (Base64), ShareUtils (FileProvider)
+  ui/                             — MainActivity, AppRoot, MainViewModel, theme, components, screens
+```
+
+## Что проверить на реальных запросах (раздел 14 ТЗ)
+
+Код написан по ТЗ и учитывает актуальную документацию API, но часть деталей нужно подтвердить реальными запросами:
+
+1. **Имя поля массива в `k6-i2i`.** Отправляется `image` (массив). В документации API (октябрь 2026) указано именно `image`; `image[]` не используется.
+2. **`resolution` в `k6-i2i`.** По документации поле не поддерживается, поэтому по умолчанию не отправляется. В интерфейсе есть переключатель «Передавать resolution» для проверки.
+3. **Остаток токенов.** Используется `GET /v1/credits`. Ответ разбирается гибко (`balance`, `tokens`, `token_balance`, `credits`, `remaining` и вложенные объекты). При 403/404 показывается «Текущий аккаунт не поддерживает отображение остатка».
+4. **`beautificator` в `k6-i2i`.** Отправляется как `"enabled"` / `"disabled"` (по документации API поддерживается).
+
+Дополнительно учтено в коде:
+
+- **Формат результата.** По ТЗ `/result` возвращает JSON `{"images": ["<base64>"]}`, по актуальной документации — бинарный PNG/JPEG. Приложение поддерживает оба варианта и определяет расширение по сигнатуре байтов.
+- **Статусы.** Распознаются `new/queued/pending`, `processing/running`, `done/completed/success`, `fail/failed/error`.
+- **Upscale.** Основной маршрут — `k6_superres` (по ТЗ). Если хост отвечает 404/405, выполняется повторная попытка на `kandinsky-image-sr-2` (маршрут из актуальной документации).
+- **401** — переход на страницу инструкции; **403** — сообщение о правах/квоте; **fail** — показ `reason`; таймаут опроса — кнопка «Повторить запрос статуса».

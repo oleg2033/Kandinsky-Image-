@@ -1,0 +1,51 @@
+package ru.kandinsky.generator.data.prefs
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Хранит Bearer-токен только в EncryptedSharedPreferences.
+ * Токен не пишется в логи и не сохраняется в открытом виде.
+ */
+class TokenStore(context: Context) {
+
+    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
+        context,
+        PREFS_NAME,
+        MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+
+    private val _token = MutableStateFlow(prefs.getString(KEY_TOKEN, null))
+
+    /** Текущий токен или null, если он не задан. */
+    val token: StateFlow<String?> = _token.asStateFlow()
+
+    fun save(rawToken: String) {
+        val value = rawToken.trim()
+        if (value.isEmpty()) {
+            clear()
+            return
+        }
+        prefs.edit().putString(KEY_TOKEN, value).apply()
+        _token.value = value
+    }
+
+    fun clear() {
+        prefs.edit().remove(KEY_TOKEN).apply()
+        _token.value = null
+    }
+
+    private companion object {
+        const val PREFS_NAME = "kandinsky_secure_prefs"
+        const val KEY_TOKEN = "bearer_token"
+    }
+}

@@ -1,0 +1,429 @@
+package ru.kandinsky.generator.data.repository
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Base64
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.ResponseBody
+import retrofit2.Response
+import ru.kandinsky.generator.data.local.GenerationDao
+import ru.kandinsky.generator.data.local.GenerationEntity
+import ru.kandinsky.generator.data.remote.CreateTaskResponse
+import ru.kandinsky.generator.data.remote.I2iParams
+import ru.kandinsky.generator.data.remote.KandinskyApi
+import ru.kandinsky.generator.data.remote.ResultResponse
+import ru.kandinsky.generator.data.remote.SuperresParams
+import ru.kandinsky.generator.data.remote.T2iParams
+import ru.kandinsky.generator.data.remote.TaskRequest
+import ru.kandinsky.generator.domain.CreditsResult
+import ru.kandinsky.generator.domain.GenerationOutcome
+import ru.kandinsky.generator.domain.GenerationRequest
+import ru.kandinsky.generator.domain.Mode
+import ru.kandinsky.generator.domain.TaskStage
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+
+class ApiFailure(val code: Int, override val message: String) : Exception(message)
+
+/**
+ * Асинхронная работа с API Kandinsky 6:
+ * POST /tasks/<model> -> task_id, опрос GET /tasks/{task_id} каждые 2.5 с (таймаут 120 с),
+ * затем GET /tasks/{task_id}/result и немедленное локальное сохранение.
+ */
+class GenerationRepository(
+    context: Context,
+    private val api: KandinskyApi,
+    private val dao: GenerationDao,
+    private val gson: Gson
+) {
+
+    private val appContext = context.applicationContext
+    private val baseDir: File get() = File(appContext.filesDir, GENERATIONS_DIR)
+
+    fun observeHistory(): Flow<List<GenerationEntity>> = dao.observeAll()
+
+    /** GET /health — проверка доступности API и токена. */
+    suspend fun checkHealth(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = api.health()
+            if (!response.isSuccessful) {
+                throw ApiFailure(response.code(), parseDetail(safeErrorBody(response.errorBody())))
+            }
+            response.body()?.status ?: "ok"
+        }
+    }
+
+    /** Создаёт задачу и ждёт результат. */
+    suspend fun submit(
+        request: GenerationRequest,
+        onStage: (TaskStage) -> Unit
+    ): GenerationOutcome = withContext(Dispatchers.IO) {
+        onStage(TaskStage.SENDING)
+        val taskId = try {
+            createTask(request)
+        } catch (f: ApiFailure) {
+            return@withContext mapFailure(f)
+        } catch (e: IOException) {
+            return@withContext GenerationOutcome.Error("Нет соединения с сервером. Проверьте интернет и повторите попытку.")
+        } catch (e: Exception) {
+            return@withContext GenerationOutcome.Error(e.message ?: "Не удалось отправить запрос")
+        }
+
+        val entity = GenerationEntity(
+            id = taskId,
+            mode = request.mode.id,
+            prompt = request.prompt.trim().ifBlank { null },
+            resolution = when (request.mode) {
+                Mode.SIMPLE -> FIXED_RESOLUTION
+                Mode.ADVANCED, Mode.EDIT -> request.resolution
+                Mode.UPSCALE -> null
+            },
+            beautificator = if (request.mode == Mode.UPSCALE) null else request.beautificator,
+            censor = if (request.mode == Mode.UPSCALE) null else request.censor,
+            upscale = request.upscale,
+            creativity = request.creativity,
+            status = STATUS_NEW,
+            reason = null,
+            localImagePaths = "[]",
+            createdAt = System.currentTimeMillis(),
+            completedAt = null
+        )
+        runCatching { dao.upsert(entity) }
+        waitForResult(taskId, onStage)
+    }
+
+    /** Продолжает опрос уже созданной задачи (например, после таймаута). */
+    suspend fun waitForResult(
+        taskId: String,
+        onStage: (TaskStage) -> Unit
+    ): GenerationOutcome = withContext(Dispatchers.IO) {
+        val deadline = SystemClock.elapsedRealtime() + POLL_TIMEOUT_MS
+        var lastStage: TaskStage? = null
+        var outcome: GenerationOutcome? = null
+
+        while (outcome == null) {
+            val response: Response<ru.kandinsky.generator.data.remote.TaskStatusResponse> = try {
+                api.taskStatus(taskId)
+            } catch (e: IOException) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    outcome = timeoutOutcome(taskId)
+                    break
+                }
+                delay(POLL_INTERVAL_MS)
+                continue
+            }
+
+            if (!response.isSuccessful) {
+                outcome = mapFailure(ApiFailure(response.code(), parseDetail(safeErrorBody(response.errorBody()))))
+                break
+            }
+
+            val body = response.body()
+            val rawStatus = (body?.status ?: "").lowercase(Locale.ROOT)
+            outcome = when (rawStatus) {
+                "new", "queued", "pending", "created", "waiting" -> {
+                    lastStage = report(onStage, lastStage, TaskStage.QUEUED)
+                    null
+                }
+                "processing", "running", "in_progress", "generating" -> {
+                    lastStage = report(onStage, lastStage, TaskStage.GENERATING)
+                    null
+                }
+                "done", "success", "succeeded", "completed", "finished" -> {
+                    onStage(TaskStage.FINISHING)
+                    downloadResult(taskId, onStage)
+                }
+                "fail", "failed", "error", "canceled", "cancelled" -> {
+                    val reason = body?.reason?.takeIf { it.isNotBlank() }
+                        ?: body?.error?.takeIf { it.isNotBlank() }
+                        ?: "Генерация не удалась (статус: $rawStatus)"
+                    runCatching { dao.markFailed(taskId, reason = reason, completedAt = System.currentTimeMillis()) }
+                    GenerationOutcome.Failed(reason, taskId)
+                }
+                else -> {
+                    lastStage = report(onStage, lastStage, TaskStage.GENERATING)
+                    null
+                }
+            }
+
+            if (outcome == null) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    outcome = timeoutOutcome(taskId)
+                    break
+                }
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+        outcome ?: timeoutOutcome(taskId)
+    }
+
+    /** Удаляет запись и локальные файлы. */
+    suspend fun delete(entity: GenerationEntity) = withContext(Dispatchers.IO) {
+        dao.deleteById(entity.id)
+        File(baseDir, entity.id).deleteRecursively()
+        Unit
+    }
+
+    /** Получает остаток токенов. 403 -> Unsupported. */
+    suspend fun fetchCredits(): CreditsResult = withContext(Dispatchers.IO) {
+        try {
+            val response = api.credits()
+            when {
+                response.code() == 403 || response.code() == 404 || response.code() == 405 -> CreditsResult.Unsupported
+                !response.isSuccessful -> CreditsResult.Error("Ошибка запроса остатка (${response.code()})")
+                else -> {
+                    val balance = response.body()?.let { extractBalance(it) }
+                    if (balance != null) {
+                        CreditsResult.Available(balance)
+                    } else {
+                        CreditsResult.Error("Не удалось прочитать остаток токенов")
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            CreditsResult.Error("Нет соединения")
+        } catch (e: Exception) {
+            CreditsResult.Error(e.message ?: "Ошибка запроса остатка")
+        }
+    }
+
+    private suspend fun createTask(request: GenerationRequest): String {
+        val response: Response<CreateTaskResponse> = when (request.mode) {
+            Mode.SIMPLE, Mode.ADVANCED -> api.createTask(
+                MODEL_T2I,
+                TaskRequest(
+                    censor = request.censor,
+                    params = T2iParams(
+                        query = request.prompt.trim(),
+                        resolution = request.resolution ?: FIXED_RESOLUTION,
+                        beautificator = request.beautificator
+                    )
+                )
+            )
+
+            Mode.EDIT -> api.createTask(
+                MODEL_I2I,
+                TaskRequest(
+                    censor = request.censor,
+                    params = I2iParams(
+                        query = request.prompt.trim(),
+                        image = request.imagesBase64,
+                        beautificator = request.beautificator,
+                        resolution = if (request.passResolutionOnEdit) request.resolution else null
+                    )
+                )
+            )
+
+            Mode.UPSCALE -> createUpscaleTask(request)
+        }
+
+        if (!response.isSuccessful) {
+            throw ApiFailure(response.code(), parseDetail(safeErrorBody(response.errorBody())))
+        }
+        return response.body()?.taskId?.takeIf { it.isNotBlank() }
+            ?: throw ApiFailure(response.code(), "Сервер не вернул task_id")
+    }
+
+    private suspend fun createUpscaleTask(request: GenerationRequest): Response<CreateTaskResponse> {
+        val image = request.imagesBase64.firstOrNull()
+            ?: throw ApiFailure(400, "Не передано изображение для upscale")
+        val body = TaskRequest(
+            censor = request.censor,
+            params = SuperresParams(
+                image = image,
+                upscale = request.upscale ?: 2,
+                creativity = request.creativity
+            )
+        )
+        val primary = api.createTask(MODEL_SUPERRES, body)
+        // В актуальной документации маршрут также называется kandinsky-image-sr-2.
+        // Если основной маршрут не найден на хосте — пробуем альтернативный.
+        return if (primary.code() == 404 || primary.code() == 405) {
+            api.createTask(MODEL_SUPERRES_ALT, body)
+        } else {
+            primary
+        }
+    }
+
+    private suspend fun downloadResult(taskId: String, onStage: (TaskStage) -> Unit): GenerationOutcome {
+        onStage(TaskStage.DOWNLOADING)
+        return try {
+            val response = api.taskResult(taskId)
+            if (!response.isSuccessful) {
+                return mapFailure(ApiFailure(response.code(), parseDetail(safeErrorBody(response.errorBody()))))
+            }
+            val body = response.body() ?: throw ApiFailure(500, "Пустой ответ сервера")
+            val bytes = body.use { it.bytes() }
+            val contentType = response.headers()["Content-Type"].orEmpty()
+            val paths = saveImages(taskId, bytes, contentType)
+            dao.markDone(taskId, gson.toJson(paths), System.currentTimeMillis())
+            val entity = dao.getById(taskId)
+            if (entity != null) {
+                GenerationOutcome.Success(entity)
+            } else {
+                GenerationOutcome.Error("Не удалось сохранить результат локально")
+            }
+        } catch (f: ApiFailure) {
+            mapFailure(f)
+        } catch (e: IOException) {
+            GenerationOutcome.Error("Не удалось загрузить результат: ${e.message ?: "сетевая ошибка"}")
+        } catch (e: Exception) {
+            GenerationOutcome.Error(e.message ?: "Не удалось сохранить результат")
+        }
+    }
+
+    /**
+     * Сохраняет файлы в filesDir/generations/{task_id}/.
+     * Поддержаны оба формата ответа: JSON {"images": ["<base64>", ...]} и бинарный файл.
+     * Расширение определяется по сигнатуре байтов, а не по Content-Type.
+     */
+    private fun saveImages(taskId: String, bytes: ByteArray, contentType: String): List<String> {
+        val dir = File(baseDir, taskId).apply { mkdirs() }
+        val saved = mutableListOf<String>()
+        val firstNonSpace = bytes.firstOrNull { !it.toInt().toChar().isWhitespace() }
+        val looksJson = contentType.contains("json", ignoreCase = true) || firstNonSpace == '{'.code.toByte()
+
+        if (looksJson) {
+            val text = String(bytes, Charsets.UTF_8)
+            val parsed = runCatching { gson.fromJson(text, ResultResponse::class.java) }.getOrNull()
+            val images = parsed?.images
+            if (images.isNullOrEmpty()) throw ApiFailure(500, "В ответе сервера нет изображений")
+            images.forEachIndexed { index, encoded ->
+                val payload = encoded.substringAfter("base64,", encoded)
+                val data = try {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } catch (e: IllegalArgumentException) {
+                    throw ApiFailure(500, "Некорректные данные изображения в ответе")
+                }
+                val file = File(dir, "image_$index.${extensionFor(data)}")
+                file.writeBytes(data)
+                saved += file.absolutePath
+            }
+        } else {
+            if (bytes.isEmpty()) throw ApiFailure(500, "Сервер вернул пустой файл")
+            val file = File(dir, "image_0.${extensionFor(bytes)}")
+            file.writeBytes(bytes)
+            saved += file.absolutePath
+        }
+        return saved
+    }
+
+    private fun extensionFor(data: ByteArray): String = when {
+        data.size >= 3 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "jpg"
+        data.size >= 4 && data[0] == 0x89.toByte() && data[1] == 0x50.toByte() && data[2] == 0x4E.toByte() && data[3] == 0x47.toByte() -> "png"
+        data.size >= 12 && data[8] == 0x57.toByte() && data[9] == 0x45.toByte() && data[10] == 0x42.toByte() && data[11] == 0x50.toByte() -> "webp"
+        else -> "png"
+    }
+
+    private suspend fun timeoutOutcome(taskId: String): GenerationOutcome {
+        runCatching { dao.markProcessing(taskId) }
+        return GenerationOutcome.Timeout(taskId)
+    }
+
+    private suspend fun mapFailure(failure: ApiFailure): GenerationOutcome = when (failure.code) {
+        401 -> GenerationOutcome.AuthError("Токен недействителен или не передан (401). Получите новый токен по инструкции.")
+        403 -> GenerationOutcome.Forbidden(
+            buildString {
+                append("Недостаточно прав или исчерпана квота (403).")
+                if (failure.message.isNotBlank()) append(" ").append(failure.message)
+            }
+        )
+        else -> GenerationOutcome.Error(
+            failure.message.ifBlank { "Ошибка сервера (${failure.code})" }
+        )
+    }
+
+    private fun report(onStage: (TaskStage) -> Unit, current: TaskStage?, next: TaskStage): TaskStage {
+        if (current != next) onStage(next)
+        return next
+    }
+
+    private fun safeErrorBody(body: ResponseBody?): String? = runCatching { body?.string() }.getOrNull()
+
+    /** Достаёт текст ошибки из {"detail": "..."} или {"detail": {"code": ..., "message": ...}}. */
+    private fun parseDetail(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return runCatching {
+            val root = JsonParser.parseString(raw)
+            when {
+                root.isJsonObject -> {
+                    val obj = root.asJsonObject
+                    val detail = obj.get("detail")
+                    val fromDetail = when {
+                        detail == null || detail.isJsonNull -> ""
+                        detail.isJsonPrimitive -> detail.asString
+                        detail.isJsonObject -> {
+                            val d = detail.asJsonObject
+                            listOfNotNull(
+                                d.primitiveText("message"),
+                                d.primitiveText("code"),
+                                d.primitiveText("description")
+                            ).joinToString(" · ")
+                        }
+                        else -> detail.toString()
+                    }
+                    fromDetail.ifBlank {
+                        listOfNotNull(
+                            obj.primitiveText("reason"),
+                            obj.primitiveText("error"),
+                            obj.primitiveText("message")
+                        ).joinToString(" · ")
+                    }
+                }
+                root.isJsonPrimitive -> root.asString
+                else -> raw.take(300)
+            }
+        }.getOrElse { raw.take(300) }
+    }
+
+    private fun JsonObject.primitiveText(key: String): String? =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asString
+
+    private fun extractBalance(json: JsonObject): Int? {
+        val keys = listOf("balance", "tokens", "token_balance", "tokenBalance", "credits", "remaining", "amount", "value", "total")
+        for (key in keys) {
+            val element = json.get(key) ?: continue
+            if (element.isJsonPrimitive) {
+                val primitive = element.asJsonPrimitive
+                when {
+                    primitive.isNumber -> return primitive.asInt
+                    primitive.isString -> primitive.asString.toIntOrNull()?.let { return it }
+                }
+            }
+            if (element.isJsonObject) {
+                extractBalance(element.asJsonObject)?.let { return it }
+            }
+        }
+        for (nested in listOf("data", "result", "account")) {
+            val element = json.get(nested) ?: continue
+            if (element.isJsonObject) {
+                extractBalance(element.asJsonObject)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    companion object {
+        const val FIXED_RESOLUTION = "1024x1024"
+        const val MODEL_T2I = "k6-image-t2i"
+        const val MODEL_I2I = "k6-i2i"
+        const val MODEL_SUPERRES = "k6_superres"
+        const val MODEL_SUPERRES_ALT = "kandinsky-image-sr-2"
+
+        const val STATUS_NEW = "new"
+        const val STATUS_PROCESSING = "processing"
+        const val STATUS_DONE = "done"
+        const val STATUS_FAIL = "fail"
+
+        const val POLL_INTERVAL_MS = 2500L
+        const val POLL_TIMEOUT_MS = 120_000L
+        private const val GENERATIONS_DIR = "generations"
+    }
+}
