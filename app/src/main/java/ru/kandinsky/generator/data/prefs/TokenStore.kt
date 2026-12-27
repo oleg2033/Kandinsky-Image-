@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import ru.kandinsky.generator.domain.ApiProvider
 
 /**
  * Хранит Bearer-токен только в EncryptedSharedPreferences.
@@ -29,6 +30,16 @@ class TokenStore(context: Context) {
     /** Текущий токен или null, если он не задан. */
     val token: StateFlow<String?> = _token.asStateFlow()
 
+    private val _provider = MutableStateFlow(ApiProvider.fromId(prefs.getString(KEY_PROVIDER, null)))
+
+    /** Выбранный сервис: GigaChat API или Kandinsky API. */
+    val provider: StateFlow<ApiProvider> = _provider.asStateFlow()
+
+    fun saveProvider(provider: ApiProvider) {
+        prefs.edit().putString(KEY_PROVIDER, provider.id).apply()
+        _provider.value = provider
+    }
+
     fun save(rawToken: String) {
         val value = rawToken.trim().removePrefix("Bearer ").trim()
         if (value.isEmpty()) {
@@ -47,6 +58,7 @@ class TokenStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "kandinsky_secure_prefs"
         private const val KEY_TOKEN = "bearer_token"
+        private const val KEY_PROVIDER = "api_provider"
 
         /** Убирает случайный префикс "Bearer " и пробелы, чтобы не отправить "Bearer Bearer ...". */
         fun normalize(raw: String?): String? = raw?.trim()

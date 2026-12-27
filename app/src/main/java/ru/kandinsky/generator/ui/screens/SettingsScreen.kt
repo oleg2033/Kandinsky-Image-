@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ru.kandinsky.generator.data.remote.ApiClient
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.ui.MainViewModel
 import ru.kandinsky.generator.ui.components.InfoNote
 import ru.kandinsky.generator.ui.components.MessageCard
@@ -47,6 +49,26 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        SectionTitle("Сервис API")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ApiProvider.entries.forEach { provider ->
+                FilterChip(
+                    selected = state.provider == provider,
+                    onClick = { viewModel.selectProvider(provider) },
+                    label = { Text(provider.title) }
+                )
+            }
+        }
+        Text(
+            text = if (state.provider == ApiProvider.GIGACHAT) {
+                "GigaChat API: вкладки «Простой» и «Расширенный» — картинка по промпту. Нужен ключ авторизации или токен доступа GigaChat."
+            } else {
+                "Kandinsky API: все четыре вкладки. Нужен отдельный токен Kandinsky API (выдают по заявке)."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
         SectionTitle("API-токен (Bearer Token)")
         Text(
             text = if (state.token != null) "Токен сохранён в EncryptedSharedPreferences." else "Токен не задан.",
@@ -57,7 +79,12 @@ fun SettingsScreen(
             value = tokenInput,
             onValueChange = { tokenInput = it.trim() },
             label = { Text("Вставьте токен") },
-            placeholder = { Text("Токен Kandinsky API") },
+            placeholder = {
+                Text(
+                    if (state.provider == ApiProvider.GIGACHAT) "Ключ авторизации или токен GigaChat"
+                    else "Токен Kandinsky API"
+                )
+            },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -103,7 +130,11 @@ fun SettingsScreen(
             )
         }
         Text(
-            text = "Токен GigaChat не подходит для этого API. Нужен отдельный токен Kandinsky API.",
+            text = if (state.provider == ApiProvider.GIGACHAT) {
+                "Ключ авторизации (Authorization key) из проекта GigaChat API приложение само обменивает на токен доступа. Можно вставить и готовый токен доступа (он живёт 30 минут)."
+            } else {
+                "Токен GigaChat не подходит для этого API. Нужен отдельный токен Kandinsky API."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -141,9 +172,8 @@ fun SettingsScreen(
 
         SectionTitle("Подключение")
         InfoNote(
-            "Base URL: ${ApiClient.BASE_URL}\n" +
-                "Только HTTPS. Токен передаётся в заголовке Authorization и не записывается в логи.\n" +
-                "negative prompt и weight не поддерживаются официальным API."
+            (if (state.provider == ApiProvider.GIGACHAT) "Base URL: ${ApiClient.GIGACHAT_BASE_URL}\n" else "Base URL: ${ApiClient.BASE_URL}\n") +
+                "Только HTTPS. Токен передаётся в заголовке Authorization и не записывается в логи."
         )
     }
 }

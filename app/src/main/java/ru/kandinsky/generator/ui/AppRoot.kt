@@ -144,6 +144,7 @@ fun AppRoot() {
         ) {
             when (screen) {
                 Screen.INSTRUCTION -> InstructionScreen(
+                    provider = state.provider,
                     onOpenSettings = {
                         screen = Screen.MAIN
                         selectedTab = TABS.lastIndex

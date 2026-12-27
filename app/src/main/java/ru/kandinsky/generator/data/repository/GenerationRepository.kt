@@ -15,6 +15,11 @@ import retrofit2.Response
 import ru.kandinsky.generator.data.local.GenerationDao
 import ru.kandinsky.generator.data.local.GenerationEntity
 import ru.kandinsky.generator.data.remote.CreateTaskResponse
+import ru.kandinsky.generator.data.remote.GigaChatApi
+import ru.kandinsky.generator.data.remote.GigaChatChatRequest
+import ru.kandinsky.generator.data.remote.GigaChatChatResponse
+import ru.kandinsky.generator.data.remote.GigaChatMessage
+import ru.kandinsky.generator.data.remote.GigaChatTokenProvider
 import ru.kandinsky.generator.data.remote.I2iParams
 import ru.kandinsky.generator.data.remote.I2iTaskRequest
 import ru.kandinsky.generator.data.remote.KandinskyApi
@@ -23,6 +28,7 @@ import ru.kandinsky.generator.data.remote.SuperresParams
 import ru.kandinsky.generator.data.remote.SuperresTaskRequest
 import ru.kandinsky.generator.data.remote.T2iParams
 import ru.kandinsky.generator.data.remote.T2iTaskRequest
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.CreditsResult
 import ru.kandinsky.generator.domain.GenerationOutcome
 import ru.kandinsky.generator.domain.GenerationRequest
@@ -30,6 +36,7 @@ import ru.kandinsky.generator.domain.Mode
 import ru.kandinsky.generator.domain.TaskStage
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Locale
 
 class ApiFailure(val code: Int, override val message: String) : Exception(message)
@@ -42,6 +49,8 @@ class ApiFailure(val code: Int, override val message: String) : Exception(messag
 class GenerationRepository(
     context: Context,
     private val api: KandinskyApi,
+    private val gigaChatApi: GigaChatApi,
+    private val gigaChatTokens: GigaChatTokenProvider,
     private val dao: GenerationDao,
     private val gson: Gson
 ) {
@@ -67,11 +76,28 @@ class GenerationRepository(
         }
     }
 
+    /** Проверка токена GigaChat: обмен ключа авторизации на токен доступа и запрос списка моделей. */
+    suspend fun checkGigaChat(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = gigaChatTokens.accessToken()
+            val response = gigaChatApi.models("Bearer $token")
+            val code = response.code()
+            if (code == 401 || code == 403 || code >= 500) {
+                throw ApiFailure(code, parseDetail(safeErrorBody(response.errorBody())))
+            }
+            "ok"
+        }
+    }
+
     /** Создаёт задачу и ждёт результат. */
     suspend fun submit(
         request: GenerationRequest,
+        provider: ApiProvider = ApiProvider.KANDINSKY,
         onStage: (TaskStage) -> Unit
     ): GenerationOutcome = withContext(Dispatchers.IO) {
+        if (provider == ApiProvider.GIGACHAT) {
+            return@withContext submitGigaChat(request, onStage)
+        }
         onStage(TaskStage.SENDING)
         val taskId = try {
             createTask(request)
@@ -198,6 +224,132 @@ class GenerationRepository(
             CreditsResult.Error("Нет соединения")
         } catch (e: Exception) {
             CreditsResult.Error(e.message ?: "Ошибка запроса остатка")
+        }
+    }
+
+    /**
+     * Генерация через GigaChat API.
+     * POST /v1/chat/completions с function_call=auto -> модель вызывает text2image и возвращает
+     * <img src="file_id"> -> GET /v1/files/{file_id}/content -> сохранение файла.
+     */
+    private suspend fun submitGigaChat(
+        request: GenerationRequest,
+        onStage: (TaskStage) -> Unit
+    ): GenerationOutcome {
+        if (request.mode == Mode.EDIT || request.mode == Mode.UPSCALE) {
+            return GenerationOutcome.Error(
+                "GigaChat API не поддерживает этот режим. Он работает только через Kandinsky API. " +
+                    "Переключите API в «Настройках»."
+            )
+        }
+        val prompt = request.prompt.trim()
+        if (prompt.isBlank()) return GenerationOutcome.Error("Введите промпт")
+
+        onStage(TaskStage.SENDING)
+        val accessToken = try {
+            gigaChatTokens.accessToken()
+        } catch (f: ApiFailure) {
+            return mapFailure(f, ApiProvider.GIGACHAT)
+        } catch (e: IOException) {
+            return GenerationOutcome.Error("Нет соединения с сервером GigaChat. Проверьте интернет и повторите попытку.")
+        }
+
+        onStage(TaskStage.GENERATING)
+        val userPrompt = if (DRAW_VERBS.any { prompt.contains(it, ignoreCase = true) }) {
+            prompt
+        } else {
+            "Нарисуй изображение: $prompt"
+        }
+        val body = GigaChatChatRequest(
+            model = GIGACHAT_MODELS.first(),
+            messages = listOf(
+                GigaChatMessage(role = "system", content = GIGACHAT_SYSTEM_PROMPT),
+                GigaChatMessage(role = "user", content = userPrompt)
+            )
+        )
+
+        var lastFailure: ApiFailure? = null
+        var response: Response<GigaChatChatResponse>? = null
+        for (model in GIGACHAT_MODELS) {
+            val attempt = try {
+                gigaChatApi.chatCompletions("Bearer $accessToken", body.copy(model = model))
+            } catch (e: SocketTimeoutException) {
+                return GenerationOutcome.Error("GigaChat не ответил вовремя. Попробуйте ещё раз.")
+            } catch (e: IOException) {
+                return GenerationOutcome.Error("Нет соединения с сервером GigaChat. Проверьте интернет и повторите попытку.")
+            }
+            if (attempt.isSuccessful) {
+                response = attempt
+                lastFailure = null
+                break
+            }
+            val detail = parseDetail(safeErrorBody(attempt.errorBody()))
+            lastFailure = ApiFailure(attempt.code(), detail)
+            if (attempt.code() == 401 || attempt.code() == 403) break
+            // Другая модель нужна только при ошибке, связанной с моделью.
+            val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
+            if (!modelIssue) break
+        }
+        val chat = response ?: return mapFailure(
+            lastFailure ?: ApiFailure(500, "GigaChat не вернул ответ"),
+            ApiProvider.GIGACHAT
+        )
+
+        val content = chat.body()?.choices?.firstOrNull()?.message?.content.orEmpty()
+        val imageId = IMG_SRC_REGEX.find(content)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        val answerText = IMG_TAG_REGEX.replace(content, "").replace(Regex("\\s+"), " ").trim()
+        if (imageId == null) {
+            val suffix = if (answerText.isNotBlank()) " Ответ модели: ${answerText.take(300)}" else ""
+            return GenerationOutcome.Error("GigaChat не вернул изображение.$suffix")
+        }
+
+        onStage(TaskStage.FINISHING)
+        val entity = GenerationEntity(
+            id = imageId,
+            mode = request.mode.id,
+            prompt = prompt,
+            resolution = null,
+            beautificator = null,
+            censor = null,
+            upscale = null,
+            creativity = null,
+            status = STATUS_NEW,
+            reason = null,
+            localImagePaths = "[]",
+            createdAt = System.currentTimeMillis(),
+            completedAt = null
+        )
+        runCatching { dao.upsert(entity) }
+
+        onStage(TaskStage.DOWNLOADING)
+        val fileResponse = try {
+            gigaChatApi.fileContent("Bearer $accessToken", imageId)
+        } catch (e: IOException) {
+            runCatching { dao.markFailed(imageId, reason = "Не удалось скачать изображение", completedAt = System.currentTimeMillis()) }
+            return GenerationOutcome.Error("Не удалось загрузить изображение из GigaChat: ${e.message ?: "сетевая ошибка"}")
+        }
+        if (!fileResponse.isSuccessful) {
+            val failure = ApiFailure(fileResponse.code(), parseDetail(safeErrorBody(fileResponse.errorBody())))
+            runCatching { dao.markFailed(imageId, reason = failure.message, completedAt = System.currentTimeMillis()) }
+            return mapFailure(failure, ApiProvider.GIGACHAT)
+        }
+        return try {
+            val bytes = fileResponse.body()?.use { it.bytes() }
+                ?: throw ApiFailure(500, "Пустой ответ сервера")
+            val paths = saveImages(imageId, bytes, "image/jpeg")
+            dao.markDone(imageId, gson.toJson(paths), System.currentTimeMillis())
+            val saved = dao.getById(imageId)
+            if (saved != null) {
+                GenerationOutcome.Success(saved)
+            } else {
+                GenerationOutcome.Error("Не удалось сохранить результат локально")
+            }
+        } catch (f: ApiFailure) {
+            runCatching { dao.markFailed(imageId, reason = f.message, completedAt = System.currentTimeMillis()) }
+            GenerationOutcome.Error(f.message)
+        } catch (e: Exception) {
+            runCatching { dao.markFailed(imageId, reason = e.message, completedAt = System.currentTimeMillis()) }
+            GenerationOutcome.Error(e.message ?: "Не удалось сохранить результат")
         }
     }
 
@@ -337,16 +489,29 @@ class GenerationRepository(
         return GenerationOutcome.Timeout(taskId)
     }
 
-    private suspend fun mapFailure(failure: ApiFailure): GenerationOutcome = when (failure.code) {
+    private suspend fun mapFailure(
+        failure: ApiFailure,
+        provider: ApiProvider = ApiProvider.KANDINSKY
+    ): GenerationOutcome = when (failure.code) {
         401 -> GenerationOutcome.AuthError(
             buildString {
-                append("Токен не принят API (401). Нужен токен Kandinsky API, а не GigaChat. Получите токен по инструкции.")
+                if (provider == ApiProvider.GIGACHAT) {
+                    append("GigaChat не принял токен (401). Проверьте ключ авторизации или токен доступа GigaChat. Получите токен по инструкции.")
+                } else {
+                    append("Токен не принят API (401). Нужен токен Kandinsky API, а не GigaChat. Получите токен по инструкции.")
+                }
                 if (failure.message.isNotBlank()) append(" Ответ сервера: ").append(failure.message)
             }
         )
         403 -> GenerationOutcome.Forbidden(
             buildString {
-                append("Недостаточно прав или исчерпана квота (403).")
+                append(
+                    if (provider == ApiProvider.GIGACHAT) {
+                        "GigaChat отказал в доступе (403). Проверьте права токена и лимиты."
+                    } else {
+                        "Недостаточно прав или исчерпана квота (403)."
+                    }
+                )
                 if (failure.message.isNotBlank()) append(" ").append(failure.message)
             }
         )
@@ -440,5 +605,13 @@ class GenerationRepository(
         const val POLL_INTERVAL_MS = 2500L
         const val POLL_TIMEOUT_MS = 120_000L
         private const val GENERATIONS_DIR = "generations"
+
+        private val GIGACHAT_MODELS = listOf("GigaChat-2", "GigaChat")
+        private const val GIGACHAT_SYSTEM_PROMPT =
+            "Ты — художник-иллюстратор. Когда пользователь описывает изображение, нарисуй его " +
+                "с помощью встроенной функции text2image. Не задавай уточняющих вопросов и не пересказывай задание."
+        private val DRAW_VERBS = listOf("нарису", "сгенерируй", "создай изображение", "изобрази", "draw")
+        private val IMG_SRC_REGEX = Regex("""<img[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        private val IMG_TAG_REGEX = Regex("""<img[^>]*>""", RegexOption.IGNORE_CASE)
     }
 }

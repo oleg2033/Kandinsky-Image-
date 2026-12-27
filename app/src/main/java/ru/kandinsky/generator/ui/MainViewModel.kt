@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import ru.kandinsky.generator.KandinskyApp
 import ru.kandinsky.generator.data.local.GenerationEntity
 import ru.kandinsky.generator.data.local.imagePathList
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.CreditsResult
 import ru.kandinsky.generator.domain.GenerationOutcome
 import ru.kandinsky.generator.domain.GenerationRequest
@@ -35,6 +36,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     data class UiState(
         val token: String? = null,
+        val provider: ApiProvider = ApiProvider.GIGACHAT,
         val running: Boolean = false,
         val stage: TaskStage? = null,
         val activeMode: Mode? = null,
@@ -53,7 +55,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val healthOk: Boolean? = null
     )
 
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(UiState(provider = tokenStore.provider.value))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     val history: StateFlow<List<GenerationEntity>> = repository.observeHistory()
@@ -66,6 +68,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             tokenStore.token.collect { token ->
                 _state.update { it.copy(token = token) }
+            }
+        }
+        viewModelScope.launch {
+            tokenStore.provider.collect { provider ->
+                _state.update { it.copy(provider = provider) }
             }
         }
         viewModelScope.launch {
@@ -87,20 +94,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Проверка токена авторизованным запросом к API (GET /tasks/0). */
+    /** Переключение сервиса: GigaChat API или Kandinsky API. */
+    fun selectProvider(provider: ApiProvider) {
+        if (_state.value.provider == provider) return
+        tokenStore.saveProvider(provider)
+        _state.update {
+            it.copy(
+                provider = provider,
+                healthMessage = null,
+                healthOk = null,
+                error = null,
+                errorNeedsAuth = false,
+                credits = null,
+                creditsSupported = true,
+                creditsMessage = null
+            )
+        }
+        viewModelScope.launch { refreshCredits() }
+    }
+
+    /** Проверка токена: GigaChat — обмен ключа и GET /v1/models; Kandinsky — GET /tasks/0. */
     fun checkHealth() {
         if (_state.value.checkingHealth) return
         if (tokenStore.token.value.isNullOrBlank()) {
             _state.update { it.copy(healthOk = false, healthMessage = "Сначала сохраните токен.") }
             return
         }
+        val provider = tokenStore.provider.value
         _state.update { it.copy(checkingHealth = true, healthMessage = null, healthOk = null) }
         viewModelScope.launch {
-            val result = repository.checkHealth()
+            val result = if (provider == ApiProvider.GIGACHAT) repository.checkGigaChat() else repository.checkHealth()
             _state.update { current ->
                 result.fold(
                     onSuccess = {
-                        current.copy(checkingHealth = false, healthOk = true, healthMessage = "Токен принят API Kandinsky.")
+                        current.copy(
+                            checkingHealth = false,
+                            healthOk = true,
+                            healthMessage = if (provider == ApiProvider.GIGACHAT) {
+                                "Токен принят GigaChat API."
+                            } else {
+                                "Токен принят API Kandinsky."
+                            }
+                        )
                     },
                     onFailure = { error ->
                         val code = (error as? ru.kandinsky.generator.data.repository.ApiFailure)?.code
@@ -109,7 +144,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             checkingHealth = false,
                             healthOk = false,
                             healthMessage = when (code) {
-                                401 -> "API Kandinsky отклонил токен (401). Токен GigaChat не подходит: нужен отдельный токен Kandinsky API." + if (detail.isNotBlank()) " Ответ сервера: $detail" else ""
+                                401 -> if (provider == ApiProvider.GIGACHAT) {
+                                    "GigaChat не принял токен (401). Проверьте ключ авторизации или токен доступа."
+                                } else {
+                                    "API Kandinsky отклонил токен (401). Токен GigaChat не подходит: нужен отдельный токен Kandinsky API."
+                                } + if (detail.isNotBlank()) " Ответ сервера: $detail" else ""
                                 403 -> "Токен принят, но нет прав на API (403)." + if (detail.isNotBlank()) " $detail" else ""
                                 null -> "Нет соединения с API: $detail"
                                 else -> "Ошибка проверки (HTTP $code): $detail"
@@ -129,8 +168,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (tokenStore.token.value.isNullOrBlank()) {
             _state.update {
                 it.copy(
+                    activeMode = request.mode,
                     error = "Токен не задан. Получите токен по инструкции и сохраните его в настройках.",
                     errorNeedsAuth = true
+                )
+            }
+            return
+        }
+        val provider = _state.value.provider
+        if (provider == ApiProvider.GIGACHAT && (request.mode == Mode.EDIT || request.mode == Mode.UPSCALE)) {
+            _state.update {
+                it.copy(
+                    activeMode = request.mode,
+                    error = "GigaChat API не поддерживает этот режим. Он работает только через Kandinsky API. Переключите API в «Настройках».",
+                    errorNeedsAuth = false
                 )
             }
             return
@@ -167,7 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val fullRequest = request.copy(imagesBase64 = encoded.map { it.getOrThrow() })
             pendingMode = fullRequest.mode
-            val outcome = repository.submit(fullRequest) { stage ->
+            val outcome = repository.submit(fullRequest, provider) { stage ->
                 _state.update { it.copy(stage = stage) }
             }
             handleOutcome(outcome)
@@ -283,6 +334,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun refreshCredits() {
         if (tokenStore.token.value.isNullOrBlank()) {
             _state.update { it.copy(credits = null, creditsSupported = true, creditsMessage = null) }
+            return
+        }
+        if (tokenStore.provider.value != ApiProvider.KANDINSKY) {
+            _state.update {
+                it.copy(
+                    credits = null,
+                    creditsSupported = false,
+                    creditsMessage = "GigaChat API не показывает остаток токенов"
+                )
+            }
             return
         }
         when (val result = repository.fetchCredits()) {

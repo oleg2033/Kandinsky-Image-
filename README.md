@@ -1,11 +1,12 @@
 # Kandinsky 6 Generator (Android)
 
-Нативное Android-приложение для прямого вызова официального API Kandinsky 6
-(`https://kandinskyapi.sberdevices.ru/v1`) без GigaChat. Работает только с изображениями.
+Нативное Android-приложение для генерации изображений через API Kandinsky 6
+(`https://kandinskyapi.sberdevices.ru/v1`) или через GigaChat API (`https://api.giga.chat`) — сервис выбирается в настройках. Работает только с изображениями.
 
 ## Возможности
 
 - Ручной ввод Bearer-токена. Токен хранится в `EncryptedSharedPreferences` и не пишется в логи.
+- Два сервиса в настройках: **GigaChat API** (по умолчанию; вкладки «Простой» и «Расширенный» через встроенную функцию `text2image`) и **Kandinsky API** (все четыре вкладки).
 - Встроенная пошаговая инструкция по получению токена и проверка токена авторизованным запросом `GET /tasks/0` (`/health` не проверяет токен).
 - 4 вкладки генерации: **Простой**, **Расширенный**, **Редактирование**, **Upscale** + **Настройки**.
 - Асинхронная модель задач: `POST /tasks/<model>` → опрос `GET /tasks/{task_id}` каждые 2.5 с (таймаут 120 с) → `GET /tasks/{task_id}/result`.
@@ -64,9 +65,16 @@ app/src/main/java/ru/kandinsky/generator/
 3. **Остаток токенов.** Используется `GET /v1/credits`. Ответ разбирается гибко (`balance`, `tokens`, `token_balance`, `credits`, `remaining` и вложенные объекты). При 403/404 показывается «Текущий аккаунт не поддерживает отображение остатка».
 4. **`beautificator` в `k6-i2i`.** Отправляется как `"enabled"` / `"disabled"` (по документации API поддерживается).
 
+### GigaChat API (как в приложении GigaChat)
+
+- Токен: ключ авторизации (Authorization key) из проекта GigaChat API в Studio или готовый токен доступа. Ключ авторизации приложение само обменивает на токен доступа через `POST https://ngw.devices.sberbank.ru:9443/api/v2/oauth` (scope `GIGACHAT_API_PERS`, затем `B2B`, `CORP`) и кеширует его на 30 минут.
+- Генерация: `POST https://api.giga.chat/v1/chat/completions` (модель `GigaChat-2`, запасная `GigaChat`), `function_call: "auto"` → модель вызывает `text2image` и возвращает `<img src="file_id"/>` → `GET /v1/files/{file_id}/content` → файл сохраняется в `filesDir/generations/{file_id}/`.
+- Проверка токена: `GET /v1/models`.
+- Редактирование и Upscale через GigaChat API недоступны: для них нужно переключиться на Kandinsky API.
+
 Дополнительно учтено в коде:
 
-- **Токен.** Kandinsky API принимает только свой токен: его выдают по заявке через [kandinskylab.ai/api](https://kandinskylab.ai/api/) или почту kandinsky@kandinskylab.ai. Токен GigaChat API (и ключ авторизации GigaChat) API Kandinsky отклоняет с `401 Invalid token`. Поэтому «Проверить токен» отправляет `GET /tasks/0`: неверный токен даёт 401/403, верный — 400/404 (задача не найдена).
+- **Токен Kandinsky.** Kandinsky API принимает только свой токен: его выдают по заявке через [kandinskylab.ai/api](https://kandinskylab.ai/api/) или почту kandinsky@kandinskylab.ai. Токен GigaChat API (и ключ авторизации GigaChat) API Kandinsky отклоняет с `401 Invalid token`. Поэтому «Проверить токен» отправляет `GET /tasks/0`: неверный токен даёт 401/403, верный — 400/404 (задача не найдена).
 
 - **Формат результата.** По ТЗ `/result` возвращает JSON `{"images": ["<base64>"]}`, по актуальной документации — бинарный PNG/JPEG. Приложение поддерживает оба варианта и определяет расширение по сигнатуре байтов.
 - **Статусы.** Распознаются `new/queued/pending`, `processing/running`, `done/completed/success`, `fail/failed/error`.

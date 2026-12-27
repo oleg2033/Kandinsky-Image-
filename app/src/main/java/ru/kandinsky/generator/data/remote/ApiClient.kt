@@ -9,6 +9,7 @@ object ApiClient {
 
     /** Только HTTPS. */
     const val BASE_URL = "https://kandinskyapi.sberdevices.ru/v1/"
+    const val GIGACHAT_BASE_URL = "https://api.giga.chat/"
 
     /**
      * Создаёт Retrofit-клиент. Токен подставляется в заголовок Authorization
@@ -38,5 +39,22 @@ object ApiClient {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(KandinskyApi::class.java)
+    }
+
+    /** Клиент GigaChat API. Авторизация передаётся в каждый запрос явно. */
+    fun createGigaChat(): GigaChatApi {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(240, TimeUnit.SECONDS)
+            .build()
+
+        return Retrofit.Builder()
+            .baseUrl(GIGACHAT_BASE_URL)
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(GigaChatApi::class.java)
     }
 }

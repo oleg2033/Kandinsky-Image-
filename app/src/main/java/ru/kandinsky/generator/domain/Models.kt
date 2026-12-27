@@ -2,6 +2,16 @@ package ru.kandinsky.generator.domain
 
 import ru.kandinsky.generator.data.local.GenerationEntity
 
+/** Сервис, через который приложение создаёт изображения. */
+enum class ApiProvider(val id: String, val title: String) {
+    GIGACHAT("gigachat", "GigaChat API"),
+    KANDINSKY("kandinsky", "Kandinsky API");
+
+    companion object {
+        fun fromId(id: String?): ApiProvider = entries.firstOrNull { it.id == id } ?: GIGACHAT
+    }
+}
+
 /** Режимы работы приложения (4 вкладки генерации). */
 enum class Mode(val id: String, val title: String) {
     SIMPLE("simple", "Простой"),

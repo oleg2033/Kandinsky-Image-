@@ -6,6 +6,7 @@ import com.google.gson.GsonBuilder
 import ru.kandinsky.generator.data.local.AppDatabase
 import ru.kandinsky.generator.data.prefs.TokenStore
 import ru.kandinsky.generator.data.remote.ApiClient
+import ru.kandinsky.generator.data.remote.GigaChatTokenProvider
 import ru.kandinsky.generator.data.repository.GenerationRepository
 
 class KandinskyApp : Application() {
@@ -22,9 +23,13 @@ class KandinskyApp : Application() {
         tokenStore = TokenStore(this)
         database = Room.databaseBuilder(this, AppDatabase::class.java, "kandinsky.db").build()
         val api = ApiClient.create { tokenStore.token.value }
+        val gigaChatApi = ApiClient.createGigaChat()
+        val gigaChatTokens = GigaChatTokenProvider { tokenStore.token.value }
         repository = GenerationRepository(
             context = this,
             api = api,
+            gigaChatApi = gigaChatApi,
+            gigaChatTokens = gigaChatTokens,
             dao = database.generationDao(),
             gson = GsonBuilder().create()
         )

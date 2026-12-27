@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.GenerationRequest
 import ru.kandinsky.generator.domain.Mode
 import ru.kandinsky.generator.ui.MainViewModel
@@ -119,8 +120,12 @@ fun UpscaleScreen(
         }
 
         InfoNote(
-            "Upscale принимает одно изображение JPEG/PNG. Вход — не больше 4096×4096, " +
-                "выход — не больше 16384×16384. Промпт для upscale не используется."
+            if (state.provider == ApiProvider.GIGACHAT) {
+                "GigaChat API не поддерживает увеличение изображений. Переключите сервис на Kandinsky API в «Настройках»."
+            } else {
+                "Upscale принимает одно изображение JPEG/PNG. Вход — не больше 4096×4096, " +
+                    "выход — не больше 16384×16384. Промпт для upscale не используется."
+            }
         )
 
         GenerationResultSection(
@@ -144,7 +149,7 @@ fun UpscaleScreen(
                     sourceUris = attached.toList()
                 )
             },
-            enabled = attached.size == 1 && !state.running,
+            enabled = attached.size == 1 && !state.running && state.provider == ApiProvider.KANDINSKY,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()

@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.Beautificator
 import ru.kandinsky.generator.domain.GenerationRequest
 import ru.kandinsky.generator.domain.Mode
@@ -60,28 +61,35 @@ fun AdvancedScreen(
             enabled = !state.running
         )
 
-        CollapsibleParamsPanel(
-            title = "Параметры",
-            expanded = paramsExpanded,
-            onToggle = { paramsExpanded = !paramsExpanded }
-        ) {
-            ResolutionDropdown(
-                selected = resolution,
-                onSelect = { resolution = it }
-            )
-            BeautificatorDropdown(
-                selected = beautificator,
-                onSelect = { beautificator = it }
-            )
-            CensorSwitch(
-                checked = censor,
-                onCheckedChange = { censor = it }
-            )
+        if (state.provider == ApiProvider.KANDINSKY) {
+            CollapsibleParamsPanel(
+                title = "Параметры",
+                expanded = paramsExpanded,
+                onToggle = { paramsExpanded = !paramsExpanded }
+            ) {
+                ResolutionDropdown(
+                    selected = resolution,
+                    onSelect = { resolution = it }
+                )
+                BeautificatorDropdown(
+                    selected = beautificator,
+                    onSelect = { beautificator = it }
+                )
+                CensorSwitch(
+                    checked = censor,
+                    onCheckedChange = { censor = it }
+                )
+            }
         }
 
         InfoNote(
-            "negative prompt и weight не поддерживаются официальным API — эти поля не отправляются. " +
-                "Доступны только разрешения из списка."
+            if (state.provider == ApiProvider.GIGACHAT) {
+                "GigaChat API: изображение создаётся по промпту встроенной функцией text2image. " +
+                    "Разрешение, beautificator и censor не передаются."
+            } else {
+                "negative prompt и weight не поддерживаются официальным API — эти поля не отправляются. " +
+                    "Доступны только разрешения из списка."
+            }
         )
 
         GenerationResultSection(

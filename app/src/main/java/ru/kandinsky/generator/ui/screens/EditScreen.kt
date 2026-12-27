@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.Beautificator
 import ru.kandinsky.generator.domain.GenerationRequest
 import ru.kandinsky.generator.domain.Mode
@@ -110,8 +111,12 @@ fun EditScreen(
         }
 
         InfoNote(
-            "Редактирование принимает от 1 до 3 изображений JPEG/PNG (Base64). " +
-                "negative prompt и weight не поддерживаются официальным API."
+            if (state.provider == ApiProvider.GIGACHAT) {
+                "GigaChat API не поддерживает редактирование по референсам. Переключите сервис на Kandinsky API в «Настройках»."
+            } else {
+                "Редактирование принимает от 1 до 3 изображений JPEG/PNG (Base64). " +
+                    "negative prompt и weight не поддерживаются официальным API."
+            }
         )
 
         GenerationResultSection(
@@ -136,7 +141,8 @@ fun EditScreen(
                     sourceUris = attached.toList()
                 )
             },
-            enabled = prompt.isNotBlank() && attached.size in 1..3 && !state.running,
+            enabled = prompt.isNotBlank() && attached.size in 1..3 && !state.running &&
+                state.provider == ApiProvider.KANDINSKY,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()

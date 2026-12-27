@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ru.kandinsky.generator.data.repository.GenerationRepository
+import ru.kandinsky.generator.domain.ApiProvider
 import ru.kandinsky.generator.domain.GenerationRequest
 import ru.kandinsky.generator.domain.Mode
 import ru.kandinsky.generator.ui.MainViewModel
@@ -52,8 +53,13 @@ fun SimpleScreen(
         )
 
         InfoNote(
-            "Простой режим: разрешение фиксировано 1024x1024, список параметров скрыт. " +
-                "negative prompt и weight официальным API не поддерживаются."
+            if (state.provider == ApiProvider.GIGACHAT) {
+                "GigaChat API: изображение создаётся по промпту встроенной функцией text2image. " +
+                    "Разрешение не задаётся."
+            } else {
+                "Простой режим: разрешение фиксировано 1024x1024, список параметров скрыт. " +
+                    "negative prompt и weight официальным API не поддерживаются."
+            }
         )
 
         GenerationResultSection(
