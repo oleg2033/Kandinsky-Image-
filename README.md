@@ -72,6 +72,8 @@ app/src/main/java/ru/kandinsky/generator/
 - Проверка токена: `GET /v1/models`.
 - Редактирование и Upscale через GigaChat API недоступны: для них нужно переключиться на Kandinsky API.
 
+- Сертификаты: `api.giga.chat` и `ngw.devices.sberbank.ru` используют сертификаты Минцифры РФ (Russian Trusted Root CA / Russian Trusted Sub CA). Их нет в системном хранилище Android, поэтому оба сертификата встроены в приложение (`app/src/main/res/raw/russian_trusted_*.crt`) и подключены через `res/xml/network_security_config.xml`. Без этого возникает ошибка `CertPathValidatorException: Trust anchor for certification path not found`.
+
 Дополнительно учтено в коде:
 
 - **Токен Kandinsky.** Kandinsky API принимает только свой токен: его выдают по заявке через [kandinskylab.ai/api](https://kandinskylab.ai/api/) или почту kandinsky@kandinskylab.ai. Токен GigaChat API (и ключ авторизации GigaChat) API Kandinsky отклоняет с `401 Invalid token`. Поэтому «Проверить токен» отправляет `GET /tasks/0`: неверный токен даёт 401/403, верный — 400/404 (задача не найдена).

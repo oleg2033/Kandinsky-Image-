@@ -150,7 +150,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     "API Kandinsky отклонил токен (401). Токен GigaChat не подходит: нужен отдельный токен Kandinsky API."
                                 } + if (detail.isNotBlank()) " Ответ сервера: $detail" else ""
                                 403 -> "Токен принят, но нет прав на API (403)." + if (detail.isNotBlank()) " $detail" else ""
-                                null -> "Нет соединения с API: $detail"
+                                null -> if (isCertError(detail)) {
+                                    "Сертификат сервера не принят. Установите новую версию приложения: в неё встроены сертификаты Минцифры."
+                                } else {
+                                    "Нет соединения с API: $detail"
+                                }
                                 else -> "Ошибка проверки (HTTP $code): $detail"
                             }
                         )
@@ -330,6 +334,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    private fun isCertError(detail: String): Boolean =
+        detail.contains("CertPath", true) ||
+            detail.contains("Trust anchor", true) ||
+            detail.contains("certification path", true)
 
     private suspend fun refreshCredits() {
         if (tokenStore.token.value.isNullOrBlank()) {
