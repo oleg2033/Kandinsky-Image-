@@ -54,7 +54,6 @@ fun EditScreen(
     var resolution by rememberSaveable { mutableStateOf(ResolutionOption.DEFAULT) }
     var beautificator by rememberSaveable { mutableStateOf(Beautificator.DEFAULT) }
     var censor by rememberSaveable { mutableStateOf(true) }
-    var passResolution by rememberSaveable { mutableStateOf(false) }
     var paramsExpanded by rememberSaveable { mutableStateOf(true) }
     val attached = remember { mutableStateListOf<Uri>() }
     val isRunning = state.running && state.activeMode == Mode.EDIT
@@ -103,23 +102,6 @@ fun EditScreen(
                 selected = beautificator,
                 onSelect = { beautificator = it }
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Передавать resolution", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Поддержка resolution в k6-i2i уточняется. Если выключено, поле не отправляется.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(checked = passResolution, onCheckedChange = { passResolution = it })
-            }
-            if (passResolution) {
-                ResolutionDropdown(
-                    selected = resolution,
-                    onSelect = { resolution = it }
-                )
-            }
             CensorSwitch(
                 checked = censor,
                 onCheckedChange = { censor = it }
@@ -147,8 +129,7 @@ fun EditScreen(
                         prompt = prompt.trim(),
                         resolution = resolution.value,
                         beautificator = beautificator.value,
-                        censor = censor,
-                        passResolutionOnEdit = passResolution
+                        censor = censor
                     ),
                     sourceUris = attached.toList()
                 )

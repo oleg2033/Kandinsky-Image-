@@ -2,9 +2,19 @@ package ru.kandinsky.generator.data.remote
 
 import com.google.gson.annotations.SerializedName
 
-data class TaskRequest<T>(
+data class T2iTaskRequest(
     val censor: Boolean,
-    val params: T
+    val params: T2iParams
+)
+
+data class I2iTaskRequest(
+    val censor: Boolean,
+    val params: I2iParams
+)
+
+data class SuperresTaskRequest(
+    val censor: Boolean,
+    val params: SuperresParams
 )
 
 data class T2iParams(

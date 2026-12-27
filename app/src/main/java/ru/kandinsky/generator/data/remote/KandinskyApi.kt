@@ -10,13 +10,26 @@ import retrofit2.http.Path
 
 interface KandinskyApi {
 
-    @GET("health")
+    /** Health-эндпоинт живёт в корне хоста, а не под /v1/. */
+    @GET("https://kandinskyapi.sberdevices.ru/health")
     suspend fun health(): Response<HealthResponse>
 
     @POST("tasks/{model}")
-    suspend fun <T> createTask(
+    suspend fun createT2iTask(
         @Path("model") model: String,
-        @Body body: TaskRequest<T>
+        @Body body: T2iTaskRequest
+    ): Response<CreateTaskResponse>
+
+    @POST("tasks/{model}")
+    suspend fun createI2iTask(
+        @Path("model") model: String,
+        @Body body: I2iTaskRequest
+    ): Response<CreateTaskResponse>
+
+    @POST("tasks/{model}")
+    suspend fun createSuperresTask(
+        @Path("model") model: String,
+        @Body body: SuperresTaskRequest
     ): Response<CreateTaskResponse>
 
     @GET("tasks/{taskId}")

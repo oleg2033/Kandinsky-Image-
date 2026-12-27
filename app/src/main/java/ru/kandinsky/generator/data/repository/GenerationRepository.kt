@@ -16,11 +16,13 @@ import ru.kandinsky.generator.data.local.GenerationDao
 import ru.kandinsky.generator.data.local.GenerationEntity
 import ru.kandinsky.generator.data.remote.CreateTaskResponse
 import ru.kandinsky.generator.data.remote.I2iParams
+import ru.kandinsky.generator.data.remote.I2iTaskRequest
 import ru.kandinsky.generator.data.remote.KandinskyApi
 import ru.kandinsky.generator.data.remote.ResultResponse
 import ru.kandinsky.generator.data.remote.SuperresParams
+import ru.kandinsky.generator.data.remote.SuperresTaskRequest
 import ru.kandinsky.generator.data.remote.T2iParams
-import ru.kandinsky.generator.data.remote.TaskRequest
+import ru.kandinsky.generator.data.remote.T2iTaskRequest
 import ru.kandinsky.generator.domain.CreditsResult
 import ru.kandinsky.generator.domain.GenerationOutcome
 import ru.kandinsky.generator.domain.GenerationRequest
@@ -196,9 +198,9 @@ class GenerationRepository(
 
     private suspend fun createTask(request: GenerationRequest): String {
         val response: Response<CreateTaskResponse> = when (request.mode) {
-            Mode.SIMPLE, Mode.ADVANCED -> api.createTask(
+            Mode.SIMPLE, Mode.ADVANCED -> api.createT2iTask(
                 MODEL_T2I,
-                TaskRequest(
+                T2iTaskRequest(
                     censor = request.censor,
                     params = T2iParams(
                         query = request.prompt.trim(),
@@ -208,15 +210,14 @@ class GenerationRepository(
                 )
             )
 
-            Mode.EDIT -> api.createTask(
+            Mode.EDIT -> api.createI2iTask(
                 MODEL_I2I,
-                TaskRequest(
+                I2iTaskRequest(
                     censor = request.censor,
                     params = I2iParams(
                         query = request.prompt.trim(),
                         image = request.imagesBase64,
-                        beautificator = request.beautificator,
-                        resolution = if (request.passResolutionOnEdit) request.resolution else null
+                        beautificator = request.beautificator
                     )
                 )
             )
@@ -234,7 +235,7 @@ class GenerationRepository(
     private suspend fun createUpscaleTask(request: GenerationRequest): Response<CreateTaskResponse> {
         val image = request.imagesBase64.firstOrNull()
             ?: throw ApiFailure(400, "Не передано изображение для upscale")
-        val body = TaskRequest(
+        val body = SuperresTaskRequest(
             censor = request.censor,
             params = SuperresParams(
                 image = image,
@@ -242,11 +243,15 @@ class GenerationRepository(
                 creativity = request.creativity
             )
         )
-        val primary = api.createTask(MODEL_SUPERRES, body)
+        val primary = api.createSuperresTask(MODEL_SUPERRES, body)
         // В актуальной документации маршрут также называется kandinsky-image-sr-2.
-        // Если основной маршрут не найден на хосте — пробуем альтернативный.
-        return if (primary.code() == 404 || primary.code() == 405) {
-            api.createTask(MODEL_SUPERRES_ALT, body)
+        // Если основной маршрут не найден на хосте или не принимает creativity (422),
+        // пробуем альтернативный.
+        val detail = if (primary.isSuccessful) "" else parseDetail(safeErrorBody(primary.errorBody()))
+        val rejectedBody = primary.code() == 422 && listOf("extra", "creativity", "additional", "unexpected", "one_step_t")
+            .any { detail.contains(it, ignoreCase = true) }
+        return if (primary.code() == 404 || primary.code() == 405 || rejectedBody) {
+            api.createSuperresTask(MODEL_SUPERRES_ALT, body)
         } else {
             primary
         }
