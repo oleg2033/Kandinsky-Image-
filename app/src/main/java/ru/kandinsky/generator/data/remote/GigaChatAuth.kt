@@ -1,5 +1,6 @@
 package ru.kandinsky.generator.data.remote
 
+import android.content.Context
 import android.util.Base64
 import com.google.gson.Gson
 import com.google.gson.JsonParser
@@ -20,10 +21,11 @@ import java.util.concurrent.TimeUnit
  * Токен доступа живёт 30 минут, поэтому он кешируется в памяти.
  */
 class GigaChatTokenProvider(
+    context: Context,
     private val rawTokenProvider: () -> String?
 ) {
     private val gson = Gson()
-    private val client = OkHttpClient.Builder()
+    private val client = RussianTrust.apply(OkHttpClient.Builder(), context)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)

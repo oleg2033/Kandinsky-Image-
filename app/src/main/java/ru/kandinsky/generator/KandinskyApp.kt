@@ -22,9 +22,9 @@ class KandinskyApp : Application() {
         super.onCreate()
         tokenStore = TokenStore(this)
         database = Room.databaseBuilder(this, AppDatabase::class.java, "kandinsky.db").build()
-        val api = ApiClient.create { tokenStore.token.value }
-        val gigaChatApi = ApiClient.createGigaChat()
-        val gigaChatTokens = GigaChatTokenProvider { tokenStore.token.value }
+        val api = ApiClient.create(this) { tokenStore.token.value }
+        val gigaChatApi = ApiClient.createGigaChat(this)
+        val gigaChatTokens = GigaChatTokenProvider(this) { tokenStore.token.value }
         repository = GenerationRepository(
             context = this,
             api = api,

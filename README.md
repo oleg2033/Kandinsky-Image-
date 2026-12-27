@@ -72,7 +72,7 @@ app/src/main/java/ru/kandinsky/generator/
 - Проверка токена: `GET /v1/models`.
 - Редактирование и Upscale через GigaChat API недоступны: для них нужно переключиться на Kandinsky API.
 
-- Сертификаты: `api.giga.chat` и `ngw.devices.sberbank.ru` используют сертификаты Минцифры РФ (Russian Trusted Root CA / Russian Trusted Sub CA). Их нет в системном хранилище Android, поэтому оба сертификата встроены в приложение (`app/src/main/res/raw/russian_trusted_*.crt`) и подключены через `res/xml/network_security_config.xml`. Без этого возникает ошибка `CertPathValidatorException: Trust anchor for certification path not found`.
+- Сертификаты: `api.giga.chat` и `ngw.devices.sberbank.ru` используют сертификаты Минцифры РФ (Russian Trusted Root CA / Russian Trusted Sub CA). Их нет в системном хранилище Android, поэтому оба сертификата встроены в приложение (`app/src/main/res/raw/russian_trusted_*.crt`) и подключены двумя способами, как в приложении vLife: через `res/xml/network_security_config.xml` (только для доменов GigaChat) и через свой `X509TrustManager` в `data/remote/RussianTrust.kt` для всех клиентов OkHttp. Без этого возникает ошибка `CertPathValidatorException: Trust anchor for certification path not found`.
 
 Дополнительно учтено в коде:
 

@@ -1,5 +1,6 @@
 package ru.kandinsky.generator.data.remote
 
+import android.content.Context
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -15,8 +16,8 @@ object ApiClient {
      * Создаёт Retrofit-клиент. Токен подставляется в заголовок Authorization
      * при каждом запросе и никуда не логируется (HTTP-логгер не подключён).
      */
-    fun create(tokenProvider: () -> String?): KandinskyApi {
-        val client = OkHttpClient.Builder()
+    fun create(context: Context, tokenProvider: () -> String?): KandinskyApi {
+        val client = RussianTrust.apply(OkHttpClient.Builder(), context)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
@@ -42,8 +43,8 @@ object ApiClient {
     }
 
     /** Клиент GigaChat API. Авторизация передаётся в каждый запрос явно. */
-    fun createGigaChat(): GigaChatApi {
-        val client = OkHttpClient.Builder()
+    fun createGigaChat(context: Context): GigaChatApi {
+        val client = RussianTrust.apply(OkHttpClient.Builder(), context)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
