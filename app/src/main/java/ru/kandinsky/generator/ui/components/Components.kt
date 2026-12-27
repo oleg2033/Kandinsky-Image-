@@ -649,7 +649,8 @@ fun GenerationResultSection(
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onShare: (List<String>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenInstruction: (() -> Unit)? = null
 ) {
     val isRunning = state.running && state.activeMode == mode
     val paths = if (!isRunning && state.resultMode == mode) state.resultPaths else emptyList()
@@ -681,10 +682,24 @@ fun GenerationResultSection(
         }
 
         if (!isRunning && errorBelongsToMode && error != null) {
+            val authAction = state.errorNeedsAuth && onOpenInstruction != null
             MessageCard(
                 message = error,
-                actionLabel = if (state.retryTaskId != null) "Повторить запрос статуса" else null,
-                onAction = if (state.retryTaskId != null) onRetry else null,
+                actionLabel = when {
+                    state.retryTaskId != null -> "Повторить запрос статуса"
+                    authAction -> "Открыть инструкцию по токену"
+                    else -> null
+                },
+                onAction = when {
+                    state.retryTaskId != null -> onRetry
+                    authAction -> {
+                        {
+                            onDismissError()
+                            if (onOpenInstruction != null) onOpenInstruction()
+                        }
+                    }
+                    else -> null
+                },
                 dismissLabel = if (state.retryTaskId == null) "Понятно" else null,
                 onDismiss = if (state.retryTaskId == null) onDismissError else null
             )

@@ -30,7 +30,7 @@ class TokenStore(context: Context) {
     val token: StateFlow<String?> = _token.asStateFlow()
 
     fun save(rawToken: String) {
-        val value = rawToken.trim()
+        val value = rawToken.trim().removePrefix("Bearer ").trim()
         if (value.isEmpty()) {
             clear()
             return
@@ -44,8 +44,13 @@ class TokenStore(context: Context) {
         _token.value = null
     }
 
-    private companion object {
-        const val PREFS_NAME = "kandinsky_secure_prefs"
-        const val KEY_TOKEN = "bearer_token"
+    companion object {
+        private const val PREFS_NAME = "kandinsky_secure_prefs"
+        private const val KEY_TOKEN = "bearer_token"
+
+        /** Убирает случайный префикс "Bearer " и пробелы, чтобы не отправить "Bearer Bearer ...". */
+        fun normalize(raw: String?): String? = raw?.trim()
+            ?.let { if (it.startsWith("Bearer ", ignoreCase = true)) it.substring(7).trim() else it }
+            ?.takeIf { it.isNotEmpty() }
     }
 }

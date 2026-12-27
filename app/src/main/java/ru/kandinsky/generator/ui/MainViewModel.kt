@@ -142,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 resultMode = null,
                 resultId = null,
                 error = null,
+                errorNeedsAuth = false,
                 retryTaskId = null,
                 retryMode = null
             )
@@ -225,6 +226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         resultMode = Mode.fromId(outcome.entity.mode),
                         resultId = outcome.entity.id,
                         error = null,
+                        errorNeedsAuth = false,
                         retryTaskId = null
                     )
                 }
@@ -236,7 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         running = false,
                         stage = null,
-                        error = "Генерация не удалась: ${outcome.reason}"
+                        error = "Генерация не удалась: ${outcome.reason}",
+                        errorNeedsAuth = false
                     )
                 }
                 refreshCredits()
@@ -262,14 +265,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             is GenerationOutcome.Forbidden -> {
                 _state.update {
-                    it.copy(running = false, stage = null, error = outcome.message)
+                    it.copy(running = false, stage = null, error = outcome.message, errorNeedsAuth = false)
                 }
                 refreshCredits()
             }
 
             is GenerationOutcome.Error -> {
                 _state.update {
-                    it.copy(running = false, stage = null, error = outcome.message)
+                    it.copy(running = false, stage = null, error = outcome.message, errorNeedsAuth = false)
                 }
             }
         }

@@ -32,7 +32,8 @@ import ru.kandinsky.generator.ui.components.PromptField
 fun SimpleScreen(
     state: MainViewModel.UiState,
     viewModel: MainViewModel,
-    onShare: (List<String>) -> Unit
+    onShare: (List<String>) -> Unit,
+    onOpenInstruction: (() -> Unit)? = null
 ) {
     var prompt by rememberSaveable { mutableStateOf("") }
     val isRunning = state.running && state.activeMode == Mode.SIMPLE
@@ -60,7 +61,8 @@ fun SimpleScreen(
             mode = Mode.SIMPLE,
             onRetry = viewModel::resumePolling,
             onDismissError = viewModel::clearError,
-            onShare = onShare
+            onShare = onShare,
+            onOpenInstruction = onOpenInstruction
         )
 
         Button(

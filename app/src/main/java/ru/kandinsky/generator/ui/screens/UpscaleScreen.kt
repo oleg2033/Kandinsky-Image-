@@ -43,7 +43,8 @@ import kotlin.math.roundToInt
 fun UpscaleScreen(
     state: MainViewModel.UiState,
     viewModel: MainViewModel,
-    onShare: (List<String>) -> Unit
+    onShare: (List<String>) -> Unit,
+    onOpenInstruction: (() -> Unit)? = null
 ) {
     val attached = remember { mutableStateListOf<Uri>() }
     var upscale by rememberSaveable { mutableIntStateOf(2) }
@@ -127,7 +128,8 @@ fun UpscaleScreen(
             mode = Mode.UPSCALE,
             onRetry = viewModel::resumePolling,
             onDismissError = viewModel::clearError,
-            onShare = onShare
+            onShare = onShare,
+            onOpenInstruction = onOpenInstruction
         )
 
         Button(

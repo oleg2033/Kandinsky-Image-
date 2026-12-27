@@ -24,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,16 +65,6 @@ fun AppRoot() {
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var screen by rememberSaveable { mutableStateOf(Screen.MAIN) }
-
-    // 401 или отсутствие токена -> страница инструкции по получению токена.
-    LaunchedEffect(state.errorNeedsAuth) {
-        if (state.errorNeedsAuth) {
-            screen = Screen.INSTRUCTION
-            selectedTab = TABS.lastIndex
-            viewModel.consumeAuthError()
-            viewModel.clearError()
-        }
-    }
 
     BackHandler(enabled = screen != Screen.MAIN) {
         screen = Screen.MAIN
@@ -167,10 +156,10 @@ fun AppRoot() {
                 )
 
                 Screen.MAIN -> when (selectedTab) {
-                    0 -> SimpleScreen(state, viewModel, share)
-                    1 -> AdvancedScreen(state, viewModel, share)
-                    2 -> EditScreen(state, viewModel, share)
-                    3 -> UpscaleScreen(state, viewModel, share)
+                    0 -> SimpleScreen(state, viewModel, share, onOpenInstruction = { screen = Screen.INSTRUCTION })
+                    1 -> AdvancedScreen(state, viewModel, share, onOpenInstruction = { screen = Screen.INSTRUCTION })
+                    2 -> EditScreen(state, viewModel, share, onOpenInstruction = { screen = Screen.INSTRUCTION })
+                    3 -> UpscaleScreen(state, viewModel, share, onOpenInstruction = { screen = Screen.INSTRUCTION })
                     else -> SettingsScreen(
                         state = state,
                         viewModel = viewModel,

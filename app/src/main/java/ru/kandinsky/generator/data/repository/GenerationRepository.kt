@@ -333,7 +333,12 @@ class GenerationRepository(
     }
 
     private suspend fun mapFailure(failure: ApiFailure): GenerationOutcome = when (failure.code) {
-        401 -> GenerationOutcome.AuthError("Токен недействителен или не передан (401). Получите новый токен по инструкции.")
+        401 -> GenerationOutcome.AuthError(
+            buildString {
+                append("Токен недействителен или не передан (401). Получите новый токен по инструкции.")
+                if (failure.message.isNotBlank()) append(" ").append(failure.message)
+            }
+        )
         403 -> GenerationOutcome.Forbidden(
             buildString {
                 append("Недостаточно прав или исчерпана квота (403).")

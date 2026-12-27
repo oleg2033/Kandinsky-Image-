@@ -37,7 +37,8 @@ import ru.kandinsky.generator.ui.components.ResolutionDropdown
 fun AdvancedScreen(
     state: MainViewModel.UiState,
     viewModel: MainViewModel,
-    onShare: (List<String>) -> Unit
+    onShare: (List<String>) -> Unit,
+    onOpenInstruction: (() -> Unit)? = null
 ) {
     var prompt by rememberSaveable { mutableStateOf("") }
     var resolution by rememberSaveable { mutableStateOf(ResolutionOption.DEFAULT) }
@@ -88,7 +89,8 @@ fun AdvancedScreen(
             mode = Mode.ADVANCED,
             onRetry = viewModel::resumePolling,
             onDismissError = viewModel::clearError,
-            onShare = onShare
+            onShare = onShare,
+            onOpenInstruction = onOpenInstruction
         )
 
         Button(

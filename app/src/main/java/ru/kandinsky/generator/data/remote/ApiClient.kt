@@ -22,7 +22,7 @@ object ApiClient {
             .callTimeout(180, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
-                val token = tokenProvider()?.trim().orEmpty()
+                val token = ru.kandinsky.generator.data.prefs.TokenStore.normalize(tokenProvider()).orEmpty()
                 val builder = request.newBuilder()
                     .header("Accept", "application/json")
                 if (token.isNotEmpty()) {
