@@ -16,10 +16,12 @@ import retrofit2.http.Path
 
 /**
  * GigaChat API (https://api.giga.chat).
- * Картинка создаётся встроенной функцией text2image в POST /v1/chat/completions,
- * затем файл скачивается через GET /v1/files/{file_id}/content.
- * Референсы загружаются через POST /v1/files (purpose=general) и передаются
- * в сообщении в массиве attachments.
+ * Картинка создаётся встроенной функцией text2image / image_generate:
+ * - v2 POST /v2/chat/completions с tools=[{"image_generate":{}}] и tool_config (принудительный вызов),
+ *   идентификатор картинки приходит в messages[].content[].files[];
+ * - v1 POST /v1/chat/completions с function_call=auto, идентификатор приходит в <img src="file_id">.
+ * Затем файл скачивается через GET /v1/files/{file_id}/content.
+ * Референсы загружаются через POST /v1/files (purpose=general).
  */
 interface GigaChatApi {
 
@@ -27,7 +29,13 @@ interface GigaChatApi {
     suspend fun chatCompletions(
         @Header("Authorization") authorization: String,
         @Body body: GigaChatChatRequest
-    ): Response<GigaChatChatResponse>
+    ): Response<JsonObject>
+
+    @POST("v2/chat/completions")
+    suspend fun chatCompletionsV2(
+        @Header("Authorization") authorization: String,
+        @Body body: GigaChatV2Request
+    ): Response<JsonObject>
 
     @Multipart
     @POST("v1/files")
@@ -62,22 +70,40 @@ data class GigaChatMessage(
     val attachments: List<String>? = null
 )
 
+/** Запрос v2: встроенная функция image_generate вызывается принудительно. */
+data class GigaChatV2Request(
+    val model: String,
+    val messages: List<GigaChatV2Message>,
+    val tools: List<GigaChatV2Tool> = listOf(GigaChatV2Tool()),
+    @SerializedName("tool_config") val toolConfig: GigaChatV2ToolConfig =
+        GigaChatV2ToolConfig(mode = "forced", toolName = "image_generate")
+)
+
+data class GigaChatV2Tool(
+    @SerializedName("image_generate") val imageGenerate: Map<String, Any> = emptyMap()
+)
+
+data class GigaChatV2ToolConfig(
+    val mode: String,
+    @SerializedName("tool_name") val toolName: String? = null
+)
+
+data class GigaChatV2Message(
+    val role: String,
+    val content: List<GigaChatV2Part>
+)
+
+data class GigaChatV2Part(
+    val text: String? = null,
+    val files: List<GigaChatV2File>? = null
+)
+
+data class GigaChatV2File(
+    val id: String
+)
+
 data class GigaChatFileResponse(
     val id: String? = null
-)
-
-data class GigaChatChatResponse(
-    val choices: List<GigaChatChoice>? = null
-)
-
-data class GigaChatChoice(
-    val message: GigaChatAssistantMessage? = null,
-    @SerializedName("finish_reason") val finishReason: String? = null
-)
-
-data class GigaChatAssistantMessage(
-    val content: String? = null,
-    val role: String? = null
 )
 
 data class GigaChatTokenResponse(

@@ -20,9 +20,12 @@ import ru.kandinsky.generator.data.local.GenerationEntity
 import ru.kandinsky.generator.data.remote.CreateTaskResponse
 import ru.kandinsky.generator.data.remote.GigaChatApi
 import ru.kandinsky.generator.data.remote.GigaChatChatRequest
-import ru.kandinsky.generator.data.remote.GigaChatChatResponse
 import ru.kandinsky.generator.data.remote.GigaChatMessage
 import ru.kandinsky.generator.data.remote.GigaChatTokenProvider
+import ru.kandinsky.generator.data.remote.GigaChatV2File
+import ru.kandinsky.generator.data.remote.GigaChatV2Message
+import ru.kandinsky.generator.data.remote.GigaChatV2Part
+import ru.kandinsky.generator.data.remote.GigaChatV2Request
 import ru.kandinsky.generator.data.remote.I2iParams
 import ru.kandinsky.generator.data.remote.I2iTaskRequest
 import ru.kandinsky.generator.data.remote.KandinskyApi
@@ -301,7 +304,20 @@ class GenerationRepository(
             append(if (hasRefs) GIGACHAT_EDIT_SYSTEM_PROMPT else GIGACHAT_SYSTEM_PROMPT)
             request.style?.trim()?.takeIf { it.isNotEmpty() }?.let { append(" Стиль изображения: $it.") }
         }
-        val messages = buildList {
+        // Вариант v2: один запрос пользователя, референсы в content.files.
+        val v2UserContent = buildList {
+            referenceIds.forEachIndexed { index, id ->
+                add(GigaChatV2Part(text = "Референс ${index + 1}. Сохрани внешность, черты лица и детали с этого изображения."))
+                add(GigaChatV2Part(files = listOf(GigaChatV2File(id))))
+            }
+            add(GigaChatV2Part(text = userPrompt))
+        }
+        val v2Messages = listOf(
+            GigaChatV2Message(role = "system", content = listOf(GigaChatV2Part(text = systemPrompt))),
+            GigaChatV2Message(role = "user", content = v2UserContent)
+        )
+        // Вариант v1: референсы в attachments, по одному изображению на сообщение.
+        val v1Messages = buildList {
             add(GigaChatMessage(role = "system", content = systemPrompt))
             referenceIds.forEachIndexed { index, id ->
                 add(
@@ -314,49 +330,93 @@ class GenerationRepository(
             }
             add(GigaChatMessage(role = "user", content = userPrompt))
         }
-        val body = GigaChatChatRequest(
-            model = GIGACHAT_MODELS.first(),
-            messages = messages
-        )
 
+        var imageId: String? = null
         var lastFailure: ApiFailure? = null
-        var response: Response<GigaChatChatResponse>? = null
+        var lastDiagnostic: String? = null
+        val excludeIds = referenceIds.toSet()
+
+        // 1. v2 chat/completions: принудительный вызов встроенной функции image_generate.
         for (model in GIGACHAT_MODELS) {
             val attempt = try {
-                gigaChatApi.chatCompletions("Bearer $accessToken", body.copy(model = model))
+                gigaChatApi.chatCompletionsV2(
+                    "Bearer $accessToken",
+                    GigaChatV2Request(model = model, messages = v2Messages)
+                )
             } catch (e: SocketTimeoutException) {
                 return GenerationOutcome.Error("GigaChat не ответил вовремя. Попробуйте ещё раз.")
             } catch (e: IOException) {
                 return GenerationOutcome.Error("Нет соединения с сервером GigaChat. Проверьте интернет и повторите попытку.")
             }
-            if (attempt.isSuccessful) {
-                response = attempt
+            if (!attempt.isSuccessful) {
+                val detail = parseDetail(safeErrorBody(attempt.errorBody()))
+                lastFailure = ApiFailure(attempt.code(), detail)
+                if (attempt.code() == 401 || attempt.code() == 403) {
+                    return mapFailure(lastFailure, ApiProvider.GIGACHAT)
+                }
+                lastDiagnostic = "v2: ошибка ${attempt.code()}" + if (detail.isNotBlank()) ": ${detail.take(200)}" else ""
+                val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
+                if (modelIssue) continue
+                break
+            }
+            val parsed = parseAnswer(attempt.body(), excludeIds)
+            if (parsed.imageId != null) {
+                imageId = parsed.imageId
                 lastFailure = null
                 break
             }
-            val detail = parseDetail(safeErrorBody(attempt.errorBody()))
-            lastFailure = ApiFailure(attempt.code(), detail)
-            if (attempt.code() == 401 || attempt.code() == 403) break
-            // Другая модель нужна только при ошибке, связанной с моделью.
-            val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
-            if (!modelIssue) break
+            lastDiagnostic = "v2: ${parsed.diagnostic()}"
         }
-        val chat = response ?: return mapFailure(
-            lastFailure ?: ApiFailure(500, "GigaChat не вернул ответ"),
-            ApiProvider.GIGACHAT
-        )
 
-        val content = chat.body()?.choices?.firstOrNull()?.message?.content.orEmpty()
-        val imageId = IMG_SRC_REGEX.find(content)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
-        val answerText = IMG_TAG_REGEX.replace(content, "").replace(Regex("\\s+"), " ").trim()
+        // 2. Запасной вариант v1 chat/completions с function_call=auto.
         if (imageId == null) {
-            val suffix = if (answerText.isNotBlank()) " Ответ модели: ${answerText.take(300)}" else ""
+            for (model in GIGACHAT_MODELS) {
+                val attempt = try {
+                    gigaChatApi.chatCompletions(
+                        "Bearer $accessToken",
+                        GigaChatChatRequest(model = model, messages = v1Messages)
+                    )
+                } catch (e: SocketTimeoutException) {
+                    return GenerationOutcome.Error("GigaChat не ответил вовремя. Попробуйте ещё раз.")
+                } catch (e: IOException) {
+                    return GenerationOutcome.Error("Нет соединения с сервером GigaChat. Проверьте интернет и повторите попытку.")
+                }
+                if (!attempt.isSuccessful) {
+                    val detail = parseDetail(safeErrorBody(attempt.errorBody()))
+                    lastFailure = ApiFailure(attempt.code(), detail)
+                    if (attempt.code() == 401 || attempt.code() == 403) {
+                        return mapFailure(lastFailure, ApiProvider.GIGACHAT)
+                    }
+                    lastDiagnostic = "v1: ошибка ${attempt.code()}" + if (detail.isNotBlank()) ": ${detail.take(200)}" else ""
+                    val modelIssue = attempt.code() == 404 || detail.contains("model", ignoreCase = true)
+                    if (modelIssue) continue
+                    break
+                }
+                val parsed = parseAnswer(attempt.body(), excludeIds)
+                if (parsed.imageId != null) {
+                    imageId = parsed.imageId
+                    lastFailure = null
+                    break
+                }
+                lastDiagnostic = "v1: ${parsed.diagnostic()}"
+            }
+        }
+
+        val foundImageId = imageId
+        if (foundImageId == null) {
+            val failure = lastFailure
+            if (failure != null && (failure.code == 401 || failure.code == 403)) {
+                return mapFailure(failure, ApiProvider.GIGACHAT)
+            }
+            val suffix = lastDiagnostic?.takeIf { it.isNotBlank() }?.let { " $it" }
+                ?: failure?.let { " Ошибка сервера (${it.code})" + if (it.message.isNotBlank()) ": ${it.message.take(200)}" else "" }
+                ?: ""
             return GenerationOutcome.Error("GigaChat не вернул изображение.$suffix")
         }
 
         onStage(TaskStage.FINISHING)
         val entity = GenerationEntity(
-            id = imageId,
+            id = foundImageId,
             mode = request.mode.id,
             prompt = prompt,
             resolution = null,
@@ -374,34 +434,105 @@ class GenerationRepository(
 
         onStage(TaskStage.DOWNLOADING)
         val fileResponse = try {
-            gigaChatApi.fileContent("Bearer $accessToken", imageId)
+            gigaChatApi.fileContent("Bearer $accessToken", foundImageId)
         } catch (e: IOException) {
-            runCatching { dao.markFailed(imageId, reason = "Не удалось скачать изображение", completedAt = System.currentTimeMillis()) }
+            runCatching { dao.markFailed(foundImageId, reason = "Не удалось скачать изображение", completedAt = System.currentTimeMillis()) }
             return GenerationOutcome.Error("Не удалось загрузить изображение из GigaChat: ${e.message ?: "сетевая ошибка"}")
         }
         if (!fileResponse.isSuccessful) {
             val failure = ApiFailure(fileResponse.code(), parseDetail(safeErrorBody(fileResponse.errorBody())))
-            runCatching { dao.markFailed(imageId, reason = failure.message, completedAt = System.currentTimeMillis()) }
+            runCatching { dao.markFailed(foundImageId, reason = failure.message, completedAt = System.currentTimeMillis()) }
             return mapFailure(failure, ApiProvider.GIGACHAT)
         }
         return try {
             val bytes = fileResponse.body()?.use { it.bytes() }
                 ?: throw ApiFailure(500, "Пустой ответ сервера")
-            val paths = saveImages(imageId, bytes, "image/jpeg")
-            dao.markDone(imageId, gson.toJson(paths), System.currentTimeMillis())
-            val saved = dao.getById(imageId)
+            val paths = saveImages(foundImageId, bytes, "image/jpeg")
+            dao.markDone(foundImageId, gson.toJson(paths), System.currentTimeMillis())
+            val saved = dao.getById(foundImageId)
             if (saved != null) {
                 GenerationOutcome.Success(saved)
             } else {
                 GenerationOutcome.Error("Не удалось сохранить результат локально")
             }
         } catch (f: ApiFailure) {
-            runCatching { dao.markFailed(imageId, reason = f.message, completedAt = System.currentTimeMillis()) }
+            runCatching { dao.markFailed(foundImageId, reason = f.message, completedAt = System.currentTimeMillis()) }
             GenerationOutcome.Error(f.message)
         } catch (e: Exception) {
-            runCatching { dao.markFailed(imageId, reason = e.message, completedAt = System.currentTimeMillis()) }
+            runCatching { dao.markFailed(foundImageId, reason = e.message, completedAt = System.currentTimeMillis()) }
             GenerationOutcome.Error(e.message ?: "Не удалось сохранить результат")
         }
+    }
+
+    private data class ParsedAnswer(val imageId: String?, val text: String, val finishReason: String?) {
+        fun diagnostic(): String {
+            val parts = ArrayList<String>()
+            if (!finishReason.isNullOrBlank()) parts += "finish_reason=$finishReason"
+            if (text.isNotBlank()) parts += "ответ модели: ${text.take(200)}" else parts += "текст ответа пустой"
+            return parts.joinToString("; ")
+        }
+    }
+
+    /**
+     * Разбирает ответ v1 и v2. Картинка может быть в двух видах:
+     * - v1: choices[].message.content со строкой и тегом <img src="file_id"/>;
+     * - v2: messages[].content[] с частями files[] (target=image, mime начинается с image/).
+     */
+    private fun parseAnswer(root: JsonObject?, excludedIds: Set<String>): ParsedAnswer {
+        if (root == null) return ParsedAnswer(null, "", null)
+        val texts = ArrayList<String>()
+        val candidates = ArrayList<String>()
+        var finishReason: String? = root.primitiveText("finish_reason")
+
+        fun handleMessage(msg: JsonObject) {
+            msg.primitiveText("finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+            val content = msg.get("content") ?: return
+            if (content.isJsonPrimitive) {
+                val s = content.asString
+                val img = IMG_SRC_REGEX.find(s)?.groupValues?.getOrNull(1)
+                if (!img.isNullOrBlank() && img !in excludedIds) candidates += img
+                val cleaned = IMG_TAG_REGEX.replace(s, " ").trim()
+                if (cleaned.isNotBlank()) texts += cleaned
+            } else if (content.isJsonArray) {
+                content.asJsonArray.forEach { el ->
+                    if (el.isJsonPrimitive) {
+                        texts += el.asString
+                        return@forEach
+                    }
+                    if (!el.isJsonObject) return@forEach
+                    val part = el.asJsonObject
+                    part.primitiveText("text")?.takeIf { it.isNotBlank() }?.let { texts += it }
+                    val files = part.get("files") ?: return@forEach
+                    if (!files.isJsonArray) return@forEach
+                    files.asJsonArray.forEach { f ->
+                        if (!f.isJsonObject) return@forEach
+                        val fo = f.asJsonObject
+                        val id = fo.primitiveText("id")?.takeIf { it.isNotBlank() } ?: return@forEach
+                        if (id in excludedIds) return@forEach
+                        val target = fo.primitiveText("target")
+                        val mime = fo.primitiveText("mime")
+                        val isImage = (target == null || target.equals("image", ignoreCase = true)) &&
+                            (mime == null || mime.startsWith("image/", ignoreCase = true))
+                        if (isImage) candidates += id
+                    }
+                }
+            }
+        }
+
+        root.get("messages")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
+            if (!el.isJsonObject) return@forEach
+            val msg = el.asJsonObject
+            val role = msg.primitiveText("role")
+            if (role == null || role == "assistant") handleMessage(msg)
+        }
+        root.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
+            if (!el.isJsonObject) return@forEach
+            val choice = el.asJsonObject
+            choice.primitiveText("finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+            choice.get("message")?.takeIf { it.isJsonObject }?.asJsonObject?.let { handleMessage(it) }
+        }
+        val text = texts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        return ParsedAnswer(candidates.firstOrNull(), text, finishReason)
     }
 
     private suspend fun createTask(request: GenerationRequest): String {
@@ -616,6 +747,7 @@ class GenerationRepository(
 
     private fun JsonObject.primitiveText(key: String): String? =
         get(key)?.takeIf { it.isJsonPrimitive }?.asString
+
 
     private fun extractBalance(json: JsonObject): Int? {
         val keys = listOf("balance", "tokens", "token_balance", "tokenBalance", "credits", "remaining", "amount", "value", "total")

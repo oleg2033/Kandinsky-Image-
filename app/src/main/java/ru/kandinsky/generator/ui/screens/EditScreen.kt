@@ -114,8 +114,8 @@ fun EditScreen(
 
         InfoNote(
             if (state.provider == ApiProvider.GIGACHAT) {
-                "GigaChat API: референсы (1–3) загружаются в GigaChat и используются при генерации. " +
-                    "Разрешение, beautificator и censor не передаются."
+                "GigaChat API: референсы (1–3) загружаются в GigaChat. Модель создаёт новое изображение с их учётом. " +
+                    "Точное сохранение лица зависит от GigaChat. Разрешение, beautificator и censor не передаются."
             } else {
                 "Редактирование принимает от 1 до 3 изображений JPEG/PNG (Base64). " +
                     "negative prompt и weight не поддерживаются официальным API."
