@@ -51,14 +51,19 @@ class GenerationRepository(
 
     fun observeHistory(): Flow<List<GenerationEntity>> = dao.observeAll()
 
-    /** GET /health — проверка доступности API и токена. */
+    /**
+     * Проверка токена через авторизованный запрос GET /tasks/0.
+     * GET /health не требует токена и ничего не проверяет.
+     * Неверный токен -> 401/403. Верный токен -> 400/404 (задача не найдена), это успех.
+     */
     suspend fun checkHealth(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val response = api.health()
-            if (!response.isSuccessful) {
-                throw ApiFailure(response.code(), parseDetail(safeErrorBody(response.errorBody())))
+            val response = api.taskStatus("0")
+            val code = response.code()
+            if (code == 401 || code == 403 || code >= 500) {
+                throw ApiFailure(code, parseDetail(safeErrorBody(response.errorBody())))
             }
-            response.body()?.status ?: "ok"
+            "ok"
         }
     }
 
@@ -335,8 +340,8 @@ class GenerationRepository(
     private suspend fun mapFailure(failure: ApiFailure): GenerationOutcome = when (failure.code) {
         401 -> GenerationOutcome.AuthError(
             buildString {
-                append("Токен недействителен или не передан (401). Получите новый токен по инструкции.")
-                if (failure.message.isNotBlank()) append(" ").append(failure.message)
+                append("Токен не принят API (401). Нужен токен Kandinsky API, а не GigaChat. Получите токен по инструкции.")
+                if (failure.message.isNotBlank()) append(" Ответ сервера: ").append(failure.message)
             }
         )
         403 -> GenerationOutcome.Forbidden(

@@ -28,9 +28,10 @@ import ru.kandinsky.generator.data.remote.ApiClient
 import ru.kandinsky.generator.ui.components.InfoNote
 import ru.kandinsky.generator.ui.components.SectionTitle
 
-private const val REGISTRATION_URL = "https://kandinskyapi.sberdevices.ru"
+private const val REGISTRATION_URL = "https://kandinskylab.ai/api/"
+private const val CONTACT_EMAIL = "kandinsky@kandinskylab.ai"
 
-/** Пошаговая инструкция по получению API-токена. */
+/** Пошаговая инструкция по получению API-токена Kandinsky. */
 @Composable
 fun InstructionScreen(
     onOpenSettings: () -> Unit,
@@ -48,10 +49,10 @@ fun InstructionScreen(
         SectionTitle("Как получить API-токен")
         InfoNote(
             "Приложение работает напрямую с API Kandinsky 6 (Сбер) по адресу ${ApiClient.BASE_URL}. " +
-                "GigaChat не используется."
+                "GigaChat не используется. Токен GigaChat API не подходит: Kandinsky API отвечает на него 401 Invalid token."
         )
 
-        Step(number = 1, text = "Откройте сайт kandinskyapi.sberdevices.ru в браузере.")
+        Step(number = 1, text = "Откройте сайт kandinskylab.ai/api, раздел «Получить ключ».")
         OutlinedButton(
             onClick = {
                 runCatching { uriHandler.openUri(REGISTRATION_URL) }
@@ -60,18 +61,26 @@ fun InstructionScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Открыть kandinskyapi.sberdevices.ru")
+            Text("Открыть kandinskylab.ai/api")
         }
 
-        Step(number = 2, text = "Зарегистрируйтесь и войдите в личный кабинет.")
-        Step(number = 3, text = "Получите API-ключ (Bearer-токен) в разделе доступа к API.")
+        Step(number = 2, text = "Отправьте заявку на доступ к API на почту $CONTACT_EMAIL. Токены и лимиты выдают по запросу, отдельно для каждого клиента.")
+        OutlinedButton(
+            onClick = { runCatching { uriHandler.openUri("mailto:$CONTACT_EMAIL") } },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Написать на $CONTACT_EMAIL")
+        }
+
+        Step(number = 3, text = "Получите токен Kandinsky API от команды Kandinsky Lab.")
         Step(number = 4, text = "Скопируйте токен и вставьте его в «Настройки» → «API-токен», затем нажмите «Сохранить токен».")
-        Step(number = 5, text = "Нажмите «Проверить токен (GET /health)» в настройках. Если API доступен, токен принят.")
+        Step(number = 5, text = "Нажмите «Проверить токен». Приложение отправит запрос к API с этим токеном. Если ответ не 401, токен принят.")
         Step(number = 6, text = "Вернитесь на вкладку генерации и нажмите «Сгенерировать».")
 
         InfoNote(
             "Безопасность: используйте только HTTPS. Токен хранится в EncryptedSharedPreferences и не записывается в логи. " +
-                "При ответе 401 приложение снова откроет эту инструкцию."
+                "При ответе 401 приложение покажет ошибку и кнопку перехода к этой инструкции."
         )
 
         Button(

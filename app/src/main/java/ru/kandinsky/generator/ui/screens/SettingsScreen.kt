@@ -30,7 +30,7 @@ import ru.kandinsky.generator.ui.components.InfoNote
 import ru.kandinsky.generator.ui.components.MessageCard
 import ru.kandinsky.generator.ui.components.SectionTitle
 
-/** Вкладка «Настройки»: токен, проверка /health, переход к инструкции и истории. */
+/** Вкладка «Настройки»: токен, проверка токена, переход к инструкции и истории. */
 @Composable
 fun SettingsScreen(
     state: MainViewModel.UiState,
@@ -57,7 +57,7 @@ fun SettingsScreen(
             value = tokenInput,
             onValueChange = { tokenInput = it.trim() },
             label = { Text("Вставьте токен") },
-            placeholder = { Text("Bearer-токен из личного кабинета") },
+            placeholder = { Text("Токен Kandinsky API") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -94,7 +94,7 @@ fun SettingsScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (state.checkingHealth) "Проверка…" else "Проверить токен (GET /health)")
+            Text(if (state.checkingHealth) "Проверка…" else "Проверить токен")
         }
         state.healthMessage?.let { message ->
             MessageCard(
@@ -102,6 +102,11 @@ fun SettingsScreen(
                 isError = state.healthOk != true
             )
         }
+        Text(
+            text = "Токен GigaChat не подходит для этого API. Нужен отдельный токен Kandinsky API.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         SectionTitle("Справка")
         OutlinedButton(

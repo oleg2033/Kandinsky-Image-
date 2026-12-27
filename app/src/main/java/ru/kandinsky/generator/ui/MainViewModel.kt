@@ -87,7 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Проверка токена через GET /health. */
+    /** Проверка токена авторизованным запросом к API (GET /tasks/0). */
     fun checkHealth() {
         if (_state.value.checkingHealth) return
         if (tokenStore.token.value.isNullOrBlank()) {
@@ -99,18 +99,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = repository.checkHealth()
             _state.update { current ->
                 result.fold(
-                    onSuccess = { status ->
-                        current.copy(checkingHealth = false, healthOk = true, healthMessage = "API доступен (GET /health: $status). Токен сохранён.")
+                    onSuccess = {
+                        current.copy(checkingHealth = false, healthOk = true, healthMessage = "Токен принят API Kandinsky.")
                     },
                     onFailure = { error ->
                         val code = (error as? ru.kandinsky.generator.data.repository.ApiFailure)?.code
+                        val detail = error.message.orEmpty()
                         current.copy(
                             checkingHealth = false,
                             healthOk = false,
                             healthMessage = when (code) {
-                                401 -> "Сервер отклонил токен (401). Проверьте токен или получите новый."
-                                null -> "Нет соединения с API: ${error.message ?: "сетевая ошибка"}"
-                                else -> "Ошибка проверки (HTTP $code): ${error.message.orEmpty()}"
+                                401 -> "API Kandinsky отклонил токен (401). Токен GigaChat не подходит: нужен отдельный токен Kandinsky API." + if (detail.isNotBlank()) " Ответ сервера: $detail" else ""
+                                403 -> "Токен принят, но нет прав на API (403)." + if (detail.isNotBlank()) " $detail" else ""
+                                null -> "Нет соединения с API: $detail"
+                                else -> "Ошибка проверки (HTTP $code): $detail"
                             }
                         )
                     }
