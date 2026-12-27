@@ -10,6 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
 import ru.kandinsky.generator.data.local.GenerationDao
@@ -236,9 +239,9 @@ class GenerationRepository(
         request: GenerationRequest,
         onStage: (TaskStage) -> Unit
     ): GenerationOutcome {
-        if (request.mode == Mode.EDIT || request.mode == Mode.UPSCALE) {
+        if (request.mode == Mode.UPSCALE) {
             return GenerationOutcome.Error(
-                "GigaChat API не поддерживает этот режим. Он работает только через Kandinsky API. " +
+                "GigaChat API не поддерживает увеличение (Upscale). Он работает только через Kandinsky API. " +
                     "Переключите API в «Настройках»."
             )
         }
@@ -254,18 +257,66 @@ class GenerationRepository(
             return GenerationOutcome.Error("Нет соединения с сервером GigaChat. Проверьте интернет и повторите попытку.")
         }
 
+        // Референсы: POST /v1/files -> id -> массив attachments в сообщении.
+        val hasRefs = request.imagesBase64.isNotEmpty()
+        val referenceIds = ArrayList<String>()
+        if (hasRefs) {
+            val purpose = "general".toRequestBody("text/plain".toMediaType())
+            for (encoded in request.imagesBase64.take(MAX_GIGACHAT_REFS)) {
+                val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+                    ?: return GenerationOutcome.Error("Не удалось прочитать изображение-референс")
+                val isPng = bytes.size > 4 && bytes[0] == 0x89.toByte() &&
+                    bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+                val mime = if (isPng) "image/png" else "image/jpeg"
+                val fileName = if (isPng) "reference.png" else "reference.jpg"
+                val part = MultipartBody.Part.createFormData(
+                    "file",
+                    fileName,
+                    bytes.toRequestBody(mime.toMediaType())
+                )
+                val upload = try {
+                    gigaChatApi.uploadFile("Bearer $accessToken", part, purpose)
+                } catch (e: IOException) {
+                    return GenerationOutcome.Error("Не удалось загрузить референс в GigaChat. Проверьте интернет и повторите попытку.")
+                }
+                if (!upload.isSuccessful) {
+                    val failure = ApiFailure(upload.code(), parseDetail(safeErrorBody(upload.errorBody())))
+                    return mapFailure(failure, ApiProvider.GIGACHAT)
+                }
+                val id = upload.body()?.id?.takeIf { it.isNotBlank() }
+                    ?: return GenerationOutcome.Error("GigaChat не принял референс. Попробуйте другое изображение.")
+                referenceIds += id
+            }
+        }
+
         onStage(TaskStage.GENERATING)
         val userPrompt = if (DRAW_VERBS.any { prompt.contains(it, ignoreCase = true) }) {
             prompt
+        } else if (hasRefs) {
+            "Нарисуй изображение по референсу: $prompt"
         } else {
             "Нарисуй изображение: $prompt"
         }
+        val systemPrompt = buildString {
+            append(if (hasRefs) GIGACHAT_EDIT_SYSTEM_PROMPT else GIGACHAT_SYSTEM_PROMPT)
+            request.style?.trim()?.takeIf { it.isNotEmpty() }?.let { append(" Стиль изображения: $it.") }
+        }
+        val messages = buildList {
+            add(GigaChatMessage(role = "system", content = systemPrompt))
+            referenceIds.forEachIndexed { index, id ->
+                add(
+                    GigaChatMessage(
+                        role = "user",
+                        content = "Референс ${index + 1}. Сохрани внешность, черты лица и детали с этого изображения.",
+                        attachments = listOf(id)
+                    )
+                )
+            }
+            add(GigaChatMessage(role = "user", content = userPrompt))
+        }
         val body = GigaChatChatRequest(
             model = GIGACHAT_MODELS.first(),
-            messages = listOf(
-                GigaChatMessage(role = "system", content = GIGACHAT_SYSTEM_PROMPT),
-                GigaChatMessage(role = "user", content = userPrompt)
-            )
+            messages = messages
         )
 
         var lastFailure: ApiFailure? = null
@@ -606,11 +657,19 @@ class GenerationRepository(
         const val POLL_TIMEOUT_MS = 120_000L
         private const val GENERATIONS_DIR = "generations"
 
-        private val GIGACHAT_MODELS = listOf("GigaChat-2", "GigaChat")
+        // Сначала модели с анализом изображений (для референсов), затем запасные.
+        private val GIGACHAT_MODELS = listOf("GigaChat-2-Max", "GigaChat-2-Pro", "GigaChat-2", "GigaChat")
+        private const val MAX_GIGACHAT_REFS = 3
         private const val GIGACHAT_SYSTEM_PROMPT =
             "Ты — художник-иллюстратор. Когда пользователь описывает изображение, нарисуй его " +
                 "с помощью встроенной функции text2image. Не задавай уточняющих вопросов и не пересказывай задание."
-        private val DRAW_VERBS = listOf("нарису", "сгенерируй", "создай изображение", "изобрази", "draw")
+        private const val GIGACHAT_EDIT_SYSTEM_PROMPT =
+            "Ты — художник-иллюстратор и фотограф. Когда пользователь присылает референсы и описание, " +
+                "нарисуй новое изображение с помощью встроенной функции text2image и сохрани внешность, " +
+                "черты лица и детали с референсов. Не задавай уточняющих вопросов и не пересказывай задание."
+        private val DRAW_VERBS = listOf(
+            "нарису", "сгенерируй", "создай изображение", "изобрази", "draw", "generate"
+        )
         private val IMG_SRC_REGEX = Regex("""<img[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
         private val IMG_TAG_REGEX = Regex("""<img[^>]*>""", RegexOption.IGNORE_CASE)
     }

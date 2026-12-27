@@ -61,7 +61,7 @@ fun SettingsScreen(
         }
         Text(
             text = if (state.provider == ApiProvider.GIGACHAT) {
-                "GigaChat API: вкладки «Простой» и «Расширенный» — картинка по промпту. Нужен ключ авторизации или токен доступа GigaChat."
+                "GigaChat API: вкладки «Простой», «Расширенный» и «Редактирование» — картинка по промпту и по референсам. Upscale — только Kandinsky API. Нужен ключ авторизации или токен доступа GigaChat."
             } else {
                 "Kandinsky API: все четыре вкладки. Нужен отдельный токен Kandinsky API (выдают по заявке)."
             },

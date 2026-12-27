@@ -6,7 +6,7 @@
 ## Возможности
 
 - Ручной ввод Bearer-токена. Токен хранится в `EncryptedSharedPreferences` и не пишется в логи.
-- Два сервиса в настройках: **GigaChat API** (по умолчанию; вкладки «Простой» и «Расширенный» через встроенную функцию `text2image`) и **Kandinsky API** (все четыре вкладки).
+- Два сервиса в настройках: **GigaChat API** (по умолчанию; вкладки «Простой», «Расширенный» и «Редактирование» через встроенную функцию `text2image`, можно приложить до 3 референсов и задать стиль) и **Kandinsky API** (все четыре вкладки).
 - Встроенная пошаговая инструкция по получению токена и проверка токена авторизованным запросом `GET /tasks/0` (`/health` не проверяет токен).
 - 4 вкладки генерации: **Простой**, **Расширенный**, **Редактирование**, **Upscale** + **Настройки**.
 - Асинхронная модель задач: `POST /tasks/<model>` → опрос `GET /tasks/{task_id}` каждые 2.5 с (таймаут 120 с) → `GET /tasks/{task_id}/result`.
@@ -70,7 +70,8 @@ app/src/main/java/ru/kandinsky/generator/
 - Токен: ключ авторизации (Authorization key) из проекта GigaChat API в Studio или готовый токен доступа. Ключ авторизации приложение само обменивает на токен доступа через `POST https://ngw.devices.sberbank.ru:9443/api/v2/oauth` (scope `GIGACHAT_API_PERS`, затем `B2B`, `CORP`) и кеширует его на 30 минут.
 - Генерация: `POST https://api.giga.chat/v1/chat/completions` (модель `GigaChat-2`, запасная `GigaChat`), `function_call: "auto"` → модель вызывает `text2image` и возвращает `<img src="file_id"/>` → `GET /v1/files/{file_id}/content` → файл сохраняется в `filesDir/generations/{file_id}/`.
 - Проверка токена: `GET /v1/models`.
-- Редактирование и Upscale через GigaChat API недоступны: для них нужно переключиться на Kandinsky API.
+- Референсы: `POST /v1/files` (multipart, `purpose=general`) → `id` файла → массив `attachments` в сообщении `POST /v1/chat/completions` с `function_call: "auto"`. Одно изображение на сообщение, до 3 штук в приложении. Модели: `GigaChat-2-Max`, `GigaChat-2-Pro`, `GigaChat-2`, `GigaChat`. Стиль из поля «Стиль» дописывается в системный промпт.
+- Upscale через GigaChat API недоступен: для него нужно переключиться на Kandinsky API.
 
 - Сертификаты: `api.giga.chat` и `ngw.devices.sberbank.ru` используют сертификаты Минцифры РФ (Russian Trusted Root CA / Russian Trusted Sub CA). Их нет в системном хранилище Android, поэтому оба сертификата встроены в приложение (`app/src/main/res/raw/russian_trusted_*.crt`) и подключены двумя способами, как в приложении vLife: через `res/xml/network_security_config.xml` (только для доменов GigaChat) и через свой `X509TrustManager` в `data/remote/RussianTrust.kt` для всех клиентов OkHttp. Без этого возникает ошибка `CertPathValidatorException: Trust anchor for certification path not found`.
 

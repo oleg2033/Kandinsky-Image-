@@ -73,6 +73,8 @@ data class GenerationRequest(
     val upscale: Int? = null,
     val creativity: Int? = null,
     val imagesBase64: List<String> = emptyList(),
+    /** Стиль изображения для GigaChat API (уходит в системный промпт). */
+    val style: String? = null,
     /** Передавать resolution в k6-i2i (поддержка уточняется на реальном запросе). */
     val passResolutionOnEdit: Boolean = false
 )

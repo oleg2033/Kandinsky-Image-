@@ -95,24 +95,27 @@ fun EditScreen(
             addLabel = "Референс"
         )
 
-        CollapsibleParamsPanel(
-            title = "Параметры",
-            expanded = paramsExpanded,
-            onToggle = { paramsExpanded = !paramsExpanded }
-        ) {
-            BeautificatorDropdown(
-                selected = beautificator,
-                onSelect = { beautificator = it }
-            )
-            CensorSwitch(
-                checked = censor,
-                onCheckedChange = { censor = it }
-            )
+        if (state.provider == ApiProvider.KANDINSKY) {
+            CollapsibleParamsPanel(
+                title = "Параметры",
+                expanded = paramsExpanded,
+                onToggle = { paramsExpanded = !paramsExpanded }
+            ) {
+                BeautificatorDropdown(
+                    selected = beautificator,
+                    onSelect = { beautificator = it }
+                )
+                CensorSwitch(
+                    checked = censor,
+                    onCheckedChange = { censor = it }
+                )
+            }
         }
 
         InfoNote(
             if (state.provider == ApiProvider.GIGACHAT) {
-                "GigaChat API не поддерживает редактирование по референсам. Переключите сервис на Kandinsky API в «Настройках»."
+                "GigaChat API: референсы (1–3) загружаются в GigaChat и используются при генерации. " +
+                    "Разрешение, beautificator и censor не передаются."
             } else {
                 "Редактирование принимает от 1 до 3 изображений JPEG/PNG (Base64). " +
                     "negative prompt и weight не поддерживаются официальным API."
@@ -141,8 +144,7 @@ fun EditScreen(
                     sourceUris = attached.toList()
                 )
             },
-            enabled = prompt.isNotBlank() && attached.size in 1..3 && !state.running &&
-                state.provider == ApiProvider.KANDINSKY,
+            enabled = prompt.isNotBlank() && attached.size in 1..3 && !state.running,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()

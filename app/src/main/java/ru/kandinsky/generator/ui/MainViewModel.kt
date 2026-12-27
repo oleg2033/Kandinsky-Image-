@@ -180,11 +180,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val provider = _state.value.provider
-        if (provider == ApiProvider.GIGACHAT && (request.mode == Mode.EDIT || request.mode == Mode.UPSCALE)) {
+        if (provider == ApiProvider.GIGACHAT && request.mode == Mode.UPSCALE) {
             _state.update {
                 it.copy(
                     activeMode = request.mode,
-                    error = "GigaChat API не поддерживает этот режим. Он работает только через Kandinsky API. Переключите API в «Настройках».",
+                    error = "GigaChat API не поддерживает увеличение (Upscale). Он работает только через Kandinsky API. Переключите API в «Настройках».",
                     errorNeedsAuth = false
                 )
             }
