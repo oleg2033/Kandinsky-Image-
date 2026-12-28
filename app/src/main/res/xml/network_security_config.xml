@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    GigaChat API (api.giga.chat) и OAuth (ngw.devices.sberbank.ru) используют
+    сертификаты Минцифры РФ (Russian Trusted Root CA / Russian Trusted Sub CA).
+    В Android их нет в системном хранилище, поэтому они встроены в приложение.
+    Файлы сертификатов: res/raw/russian_trusted_root_ca.crt и res/raw/russian_trusted_sub_ca.crt.
+    Для остальных доменов действуют только системные корни.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.giga.chat</domain>
+        <domain includeSubdomains="true">ngw.devices.sberbank.ru</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/russian_trusted_root_ca" />
+            <certificates src="@raw/russian_trusted_sub_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
